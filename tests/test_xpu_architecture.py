@@ -55,12 +55,11 @@ def test_generic_model_falls_back_to_children():
 
 
 def test_unet_and_block_manager_agree_on_block_count_via_shared_registry():
-    # Regression guard for the DRY fix: block_manager.py and deep_cache.py must
-    # both resolve blocks through this single module, not their own copies.
-    from backend.xpu import block_manager, deep_cache
+    # Regression guard for the DRY fix: block_manager.py must resolve blocks
+    # through this single module, not its own copy.
+    from backend.xpu import block_manager
 
     assert block_manager.get_execution_blocks is get_execution_blocks
-    assert deep_cache.get_high_resolution_blocks is get_high_resolution_blocks
 
 
 def test_high_resolution_blocks_named_for_unet():

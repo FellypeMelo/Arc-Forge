@@ -394,10 +394,6 @@ def sampling_function(self, denoiser_params, cond_scale, cond_composition):
     for modifier in model_options.get('conditioning_modifiers', []):
         model, x, timestep, uncond, cond, cond_scale, model_options, seed = modifier(model, x, timestep, uncond, cond, cond_scale, model_options, seed)
 
-    # Arc-Forge: Advance DeepCache step counter
-    if hasattr(unet_patcher.model, '_xpu_deepcache'):
-        unet_patcher.model._xpu_deepcache.next_step()
-
     denoised, cond_pred, uncond_pred = sampling_function_inner(model, x, timestep, uncond, cond, cond_scale, model_options, seed, return_full=True)
     return denoised, cond_pred, uncond_pred
 
@@ -438,13 +434,13 @@ def sampling_prepare(unet, x):
         # Reset VAE Cache to prevent stale tile leaks
         get_vae_cache().clear()
 
-        # DeepCache deliberately NOT enabled: the current implementation caches
-        # the OUTER high-resolution UNet blocks (input_blocks[0..3] + last output
-        # blocks) whose outputs depend on the per-step latent, so it saves almost
-        # no compute (the cheap convs), holds ~8 feature maps in VRAM for the whole
-        # run, degrades quality on skip steps, and desyncs on 2nd-order samplers.
-        # Real DeepCache caches the DEEP low-res features -- revisit only with a
-        # correct block selection. Disabling is a net win (speed + quality + VRAM).
+        # DeepCache module removed (backend/xpu/deep_cache.py deleted) -- see
+        # ADR-013. The old implementation cached the OUTER high-resolution UNet
+        # blocks whose outputs depend on the per-step latent: near-zero compute
+        # saved, ~8 feature maps pinned in VRAM, quality loss on skip steps, and
+        # desync on 2nd-order samplers. A correct DeepCache caches the DEEP
+        # low-res features; reintroduce only with that block selection + on-Arc
+        # validation.
 
     for cnet in unet.list_controlnets():
         cnet.pre_run(real_model, percent_to_timestep_function)
