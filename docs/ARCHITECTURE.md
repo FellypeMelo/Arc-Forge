@@ -31,16 +31,16 @@ webui.py (env tuning SYCL/oneDNN)
 | `config.py` | Tabela por GPU (B580…A310): vram_mode, vae_tiled, inference_memory; dtype ótimo (FP16/FP8 experimental); flags globais (native attention, channels_last) |
 | `attention.py` | SDPA chunked — contorna limite de alocação única de 4GB do driver Arc (chunk por batch; por seq quando GQA/Flux) |
 | `block_manager.py` | Offload por bloco JIT (pinned staging buffers) — só ativa quando modelo não cabe na VRAM (memory_management.py:885) |
-| `architecture.py` | Fonte única de reconhecimento de blocos UNet/MMDiT (usado por block_manager e deep_cache) |
+| `architecture.py` | Fonte única de reconhecimento de blocos UNet/MMDiT (usado por block_manager; `get_high_resolution_blocks` fica como utilitário testado p/ futura reimplementação de DeepCache) |
 | `vae_cache.py` | Cache exato (MD5) de tiles VAE decodificados — **wired mas off por default** (call sites atuais nunca acertam o cache) |
-| `deep_cache.py` | DeepCache — **deliberadamente desligado** (implementação cacheia blocos externos, não os profundos; ver sampling_function.py:441-447) |
 | `memory.py` | free memory / stats / empty_cache p/ XPU |
 | `safety.py`, `stats.py` | guardas e telemetria |
 
 ### Camada OpenVINO (`backend/openvino.py`, opt-in via `openvino_enable`)
-- Converte checkpoint → diffusers pipeline → IR OpenVINO, cacheado em `models/OpenVINO/<sha256>/`.
-- Substitui unet/vae/text_encoder por wrappers torch.nn.Module que delegam ao runtime OV (loader.py:573-575).
-- Limitações estruturais (estado 2026-07): **provável crash fim-a-fim** — `OpenVINOTextEncoderWrapper` só tem `forward()`, mas `ClassicTextProcessingEngine` acessa `text_encoder.transformer.text_model.embeddings` (classic_engine.py:85) → AttributeError na construção do engine. LoRA/ControlNet **não atravessam** os wrappers (patches Forge são sobre pesos torch, `control` é ignorado). Wrapper SDXL divide `y` em text_embeds(1280)+time_ids — mas `y` no Forge é pooled+time-embedding Fourier (1536-dim), não raw time_ids [B,6] que o UNet diffusers/OV espera. Cache é de IR exportado, **não** de blob compilado (sem `CACHE_DIR` do runtime OV). Caminho torch é carregado inteiro e depois sobrescrito (memória em dobro na carga). Zero testes cobrem openvino.py.
+- **Substitui SÓ o UNet** (ADR-012). VAE e text encoder ficam torch/XPU. Converte checkpoint → diffusers pipeline → IR OpenVINO (one-time), cacheado em `models/OpenVINO/<sha256>/`; loader sobrescreve só `huggingface_components['unet']` (loader.py:573-575).
+- `OpenVINOUNetWrapper` (torch.nn.Module) delega o forward ao runtime OV e expõe o contrato KModel/UnetPatcher (`storage_dtype`/`computation_dtype`, `*_device`). SDXL: reconstrói os 6 time_ids crus `[h,w,crop_top,crop_left,h,w]` do tamanho do latente + crop das opts, `text_embeds=y[...,:1280]`. ControlNet → `NotImplementedError` explícito. `ov_config={"CACHE_DIR": <hash>/ov_compiled_cache}` persiste os kernels compilados.
+- INT8 opcional (`openvino_int8`): `OVWeightQuantizationConfig(bits=8[, dataset])` (NNCF), IR INT8 cacheado em `models/OpenVINO/<sha256>_int8/`.
+- Limitações: LoRA/ControlNet não atravessam o UNet compilado; reconstrução de time_ids é exata p/ txt2img/img2img padrão (original==target), edge case quando original≠target. Cobertura: `tests/test_openvino_wrapper.py` testa a lógica host-side; validação e2e de geração + bench de it/s em B580 = gate pendente (STATE.md).
 
 ### UI Arc
 - `scripts/arc_settings.py` — seção "Intel Arc" nas Settings: precision mode (FP16/FP8), headroom, native attention, VAE cache, channels_last. Empurra p/ `backend/xpu/config.py` via callbacks (quebra dependência circular backend↔modules).
@@ -67,4 +67,4 @@ UI/API → modules/processing.py
 
 ## Testes
 
-`tests/` — unit tests com mocks (rodam sem GPU): test_xpu_config, test_xpu_attention, test_xpu_block_manager, test_xpu_deep_cache, test_xpu_architecture, e testes de utils herdados. Nenhum teste de integração/geração real.
+`tests/` — unit tests com mocks (rodam sem GPU): test_xpu_config, test_xpu_attention, test_xpu_block_manager, test_xpu_architecture, test_openvino_wrapper (lógica do caminho OV), e testes de utils herdados. Nenhum teste de integração/geração real. Suite: 120 passed, 1 skipped (2026-07).

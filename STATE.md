@@ -1,50 +1,60 @@
 # STATE — Arc-Forge
 
-Atualizado: 2026-07-09 | commit base: 57ef2145 (main)
+Atualizado: 2026-07-09 | branch: opt/audit-sprint-2026-07 | base: 57ef2145 (main)
 
 ## Estado atual
 
-- Fork do stable-diffusion-webui-forge com camada Intel Arc (`backend/xpu/`). FUNCIONA: gera imagem em Arc B580 real (SD1.5 validado, channels_last 1.73x medido). Testes verdes na última execução.
-- Stack: PyTorch XPU nativo (NÃO IPEX), Gradio 4.40 UI, FastAPI `/sdapi/v1/*`, diffusers/transformers, OpenVINO opcional via optimum-intel.
-- ATENÇÃO: 27 arquivos modificados NÃO commitados (+838/-562), incluindo deleções (modules/intel/*, modules/xpu_specific.py). WIP em risco.
+- Fork do stable-diffusion-webui-forge com camada Intel Arc (`backend/xpu/`). FUNCIONA: gera imagem em Arc B580 real (SD1.5 validado, channels_last 1.73x medido). Testes verdes: 120 passed, 1 skipped.
+- Stack: PyTorch XPU nativo (NÃO IPEX, torch 2.13.0.dev+xpu), Gradio 4.40 UI, FastAPI `/sdapi/v1/*`, diffusers/transformers, OpenVINO opcional via optimum-intel.
+- WIP do dono PRESERVADO: commit `7f2b6279` em `main` ("wip: user work-in-progress snapshot before optimization sprint") — 55 arquivos, sem alteração de conteúdo. Trabalho de otimização em branch `opt/audit-sprint-2026-07` (NÃO pushado).
+
+## Sprint 2026-07 — consumido
+
+- **OpenVINO consertado (UNet-only, ADR-012)**: text encoder e VAE ficam torch (mata o AttributeError de `classic_engine.py:85` por construção); SDXL time_ids reconstruídos corretos; ControlNet → erro explícito; CACHE_DIR de blob compilado; INT8 opcional (NNCF via optimum-intel). Opções registradas na UI Arc. 12 unit tests novos.
+- **DeepCache deletado (ADR-013)**: módulo órfão + teste removidos; hook morto tirado do sampling_function.
+- **MagicMock leak consertado**: guard em extensions.py + backstop no conftest + gitignore. Suite não suja mais o filesystem.
+- **Deps pinadas**: openvino==2026.2.1, optimum-intel==2.0.0, nncf==3.2.0; torch documentado (fica no install-pytorch-xpu.bat).
 
 ## Gap analysis vs metas da suite
 
 | Meta | Status |
 |---|---|
-| (a) OpenVINO + cache compilado | PARCIAL — IR exportado cacheado em `models/OpenVINO/<hash>/`; falta `CACHE_DIR` p/ blob compilado (recompila kernels a cada load) |
-| (b) SDXL + LoRA + ControlNet | OK no caminho PyTorch XPU. No caminho OpenVINO: quebrado (ver problemas) |
-| (c) UNet INT8 via NNCF | FALTA — zero NNCF no repo |
-| (d) ToMe token merging | OK — tomesd wired (opts `token_merging_ratio`, `backend/misc/tomesd.py`) |
-| (e) Tiled VAE p/ 8GB | OK — auto por GPU (`backend/xpu/config.py`), encode forçado tiled, fallback OOM→tiled, extensão Never-OOM |
+| (a) OpenVINO + cache compilado | OK (código) — CACHE_DIR setado no `ov_config`; IR + blob compilado cacheados. Falta bench. |
+| (b) SDXL + LoRA + ControlNet | PyTorch XPU: OK. OpenVINO: UNet-only — SDXL time_ids corrigido; LoRA/ControlNet não suportados no OV (ControlNet dá erro explícito). |
+| (c) UNet INT8 via NNCF | PARCIAL — `OVWeightQuantizationConfig(bits=8)` gated + unit-tested; speedup não medido. |
+| (d) ToMe token merging | OK — tomesd wired |
+| (e) Tiled VAE p/ 8GB | OK — auto por GPU, encode forçado tiled, fallback OOM→tiled |
 | (f) /v1/images estilo OpenAI | FALTA — só `/sdapi/v1/txt2img` |
 
-## Problemas conhecidos
+## Gates de qualidade — status
 
-1. OpenVINO quebrado fim-a-fim: `OpenVINOTextEncoderWrapper` só tem `forward()`, mas o engine acessa `text_encoder.transformer.text_model.embeddings` (`classic_engine.py:85`) → AttributeError na construção. Zero testes cobrem `openvino.py`.
-2. OpenVINO SDXL: wrapper divide `y` errado (passa embedding 1536-dim como time_ids raw [B,6]) — `backend/openvino.py:50-57`. Ignora `control` em silêncio (ControlNet no-op). Carrega pipeline torch inteiro e depois sobrescreve (memória dupla).
-3. `backend/xpu/deep_cache.py` órfão: deliberadamente desligado (cacheia blocos errados — ver `sampling_function.py:441`). Código morto + testes.
-4. `vae_cache`: off por default, call sites atuais = 100% miss (overhead puro se ligado).
-5. Deps sem pin: `openvino`, `optimum-intel`, `torch`. Pillow 9.5.0 velho (CVEs), protobuf 3.20, httpcore 0.15.
-6. Dir `MagicMock/` na raiz = mock de teste vazando p/ filesystem.
+- **Testes (gate 1): VERDE.** `pytest tests/ -q` → 120 passed, 1 skipped, 0 fail. Rodado no venv com torch XPU. Sem artefato MagicMock/.
+- **Bench (gate 2): PENDENTE.** Não há harness headless de geração no repo (só `benchmark_fp8_breakdown.py`, microbench de linear). Mudanças deste sprint NÃO tocam o hot path torch (OV é off por default; a edição em sampling_function só removeu um `hasattr` sempre-falso), então sem risco de regressão no caminho principal. Baseline formal de it/s exige o smoke manual em GPU (QUALITY.md gate 3).
+- **e2e OpenVINO: PENDENTE.** Lógica host-side provada por unit tests; geração real via runtime OV em B580 (conversão IR de checkpoint + pipeline completo) não executada nesta sessão — é integração pesada/flaky headless. Precisa: ligar `openvino_enable`, gerar SD1.5, conferir imagem + medir it/s. Checkpoint SD1.5 disponível local (`perfectdeliberate_v50A`).
+
+## Problemas conhecidos (restantes)
+
+1. `vae_cache`: off por default, call sites atuais = 100% miss (overhead puro se ligado). Wirar no live-preview OU remover (P-6).
+2. OV: caminho torch do UNet é construído pelo loader e depois sobrescrito pelo wrapper OV (dobro de memória temporário só do unet na carga). Menor; não corrigido.
+3. Pillow 9.5.0 velho (CVEs), protobuf 3.20, httpcore 0.15 — não bumpados (fora do escopo do sprint; risco de quebrar).
+4. `benchmark_fp8_breakdown.py` na raiz (microbench solto, sem validação de qualidade FP8).
 
 ## Backlog priorizado
 
-1. Commitar WIP (27 arquivos) — risco de perda de trabalho.
-2. OpenVINO: consertar text encoder wrapper + time_ids SDXL; `ov_config={"CACHE_DIR": ...}` p/ blob compilado; smoke test (gap a, b-OV).
-3. NNCF INT8 no UNet do caminho OV (gap c).
-4. Endpoint `/v1/images/generations` estilo OpenAI sobre a queue existente (gap f).
-5. Decidir deep_cache: reimplementar com blocos deep low-res ou deletar (+ testes).
-6. Bench formal baseline em docs/BENCHMARKS.md (B580, SD1.5 + SDXL).
-7. Pinar openvino/optimum-intel/torch; avaliar bump Pillow.
+1. Bench formal em `docs/BENCHMARKS.md`: baseline torch XPU (SD1.5 512x512/20 + SDXL 1024) em B580 — preencher tabela com it/s + VRAM medidos.
+2. Validar e2e OpenVINO SD1.5 em B580 (gerar, conferir imagem); depois medir INT8 vs FP16 (gap b-OV, c).
+3. Endpoint `/v1/images/generations` estilo OpenAI sobre a queue existente (gap f, P-4).
+4. Decidir `vae_cache` (P-6): wirar no live-preview vs remover.
+5. Avaliar bump Pillow/protobuf/httpcore (CVEs) sem quebrar runtime.
 
 ## Próximas 3 tarefas
 
-1. Commit do WIP em branches lógicos.
-2. Fix OV text encoder + time_ids SDXL + CACHE_DIR.
-3. Baseline de bench preenchido em BENCHMARKS.md.
+1. Baseline de bench torch XPU preenchido em BENCHMARKS.md (SD1.5 + SDXL, B580).
+2. Smoke e2e OpenVINO SD1.5 (validar geração) + medir INT8.
+3. Endpoint `/v1/images/generations`.
 
 ## Bloqueios
 
-- Bench e validação SDXL/Flux exigem hardware Arc real (B580 disponível; A750 8GB não testado).
-- Decisão pendente: ponte Xe-Diffusion.cpp p/ GGUF low-VRAM (ver DECISIONS.md).
+- Bench formal e validação e2e OV exigem geração em hardware (B580 disponível; falta harness headless — hoje é smoke manual via webui).
+- SDXL/Flux OV não validados (sem checkpoint SDXL local; só SD1.5 `perfectdeliberate_v50A`).
+- Decisão pendente: ponte Xe-Diffusion.cpp p/ GGUF low-VRAM (P-1, DECISIONS.md).

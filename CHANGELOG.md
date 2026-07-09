@@ -1,3 +1,19 @@
+## Arc-Forge — opt/audit-sprint 2026-07
+
+### OpenVINO (opt-in, off by default)
+* Rework the OpenVINO path to accelerate the UNet only; the text encoder(s) and VAE stay on torch/XPU (ADR-012). Fixes the end-to-end crash at `classic_engine.py:85` by construction and preserves clip-skip / textual inversion / prompt weighting.
+* Fix SDXL `time_ids`: reconstruct the raw 6 time_ids from the latent size + crop opts instead of passing the 1536-dim Fourier embedding.
+* Raise an explicit error for ControlNet on the OpenVINO path (was a silent no-op).
+* Persist compiled kernels via `ov_config={"CACHE_DIR": ...}` (previously only the IR was cached, so kernels recompiled on every load).
+* Add optional INT8 UNet weight compression (NNCF via `OVWeightQuantizationConfig`), cached under `models/OpenVINO/<hash>_int8`.
+* Register `openvino_enable` / `openvino_int8` / `openvino_int8_dataset` in Settings > Intel Arc (previously `openvino_enable` was read but never registered).
+* Add `tests/test_openvino_wrapper.py` (12 tests) for the host-side OV logic.
+
+### Cleanup
+* Remove the orphaned, deliberately-disabled DeepCache module (ADR-013).
+* Fix a test artifact leaking a `MagicMock/` directory to the repo root.
+* Pin `openvino` / `optimum-intel` / `nncf`; document that `torch` is installed via `install-pytorch-xpu.bat`.
+
 ## 1.10.1
 
 ### Bug Fixes:

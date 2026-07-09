@@ -33,3 +33,9 @@ Registro de performance. Preencher a cada mudança relevante de backend/xpu, att
 ## Baseline conhecido (informal, não reproduzido aqui)
 
 - Arc B580, SD1.5 512x512/20 steps: geração warm 6.84s -> 3.95s com channels_last (1.73x), medido em hardware real (ver comentário em `backend/xpu/config.py`). Formalizar na tabela acima na próxima sessão de bench.
+
+## Sprint opt/audit-2026-07 — status de bench
+
+- **Caminho torch/XPU: NÃO medido, mas sem risco de regressão.** As mudanças do sprint não tocam o hot path de geração torch: OpenVINO é off por default; a única edição em `sampling_function.py` removeu um `hasattr(..., '_xpu_deepcache')` que era sempre falso (DeepCache nunca ligado). Logo o baseline informal acima continua válido.
+- **Bench formal PENDENTE (gate 2):** o repo não tem harness headless de geração (só `benchmark_fp8_breakdown.py`, microbench de `F.linear` FP16/FP8). Preencher a tabela exige o smoke manual em GPU (QUALITY.md gate 3): txt2img SD1.5 512x512/20 + SDXL 1024 tiled VAE, anotar it/s + `torch.xpu.max_memory_allocated()`.
+- **OpenVINO / INT8 PENDENTE:** speedup do UNet OV (FP16 e INT8) vs torch NÃO medido — precisa conversão IR + geração e2e em B580. Não estimar sem medir (regra: só número medido entra na tabela). Hardware disponível (B580 detectado), checkpoint SD1.5 local (`perfectdeliberate_v50A`).
