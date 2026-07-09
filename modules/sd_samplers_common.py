@@ -5,6 +5,7 @@ import torch
 from PIL import Image
 from modules import devices, images, sd_vae_approx, sd_samplers, sd_vae_taesd, shared, sd_models
 from modules.shared import opts, state
+from backend import memory_management
 from backend.sampling.sampling_function import sampling_prepare, sampling_cleanup
 from modules import extra_networks
 import k_diffusion.sampling
@@ -82,6 +83,15 @@ def single_sample_to_image(sample, approximation=None):
 
 def decode_first_stage(model, x):
     approx_index = approximation_indexes.get(opts.sd_vae_decode_method, 0)
+
+    # Arc-Forge: exact-match VAE tile content cache (Intel XPU only -- see backend/xpu/vae_cache.py)
+    if approx_index == 0 and memory_management.is_intel_xpu() and getattr(opts, "arc_vae_caching", False):
+        from backend.xpu.vae_cache import get_vae_cache
+        cache = get_vae_cache()
+
+        res, was_cached = cache.get_or_decode(x, lambda: samples_to_images_tensor(x, approx_index, model))
+        return res.to(device=x.device, dtype=x.dtype) if was_cached else res
+
     return samples_to_images_tensor(x, approx_index, model)
 
 

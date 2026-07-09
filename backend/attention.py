@@ -34,6 +34,11 @@ def exists(val):
     return val is not None
 
 
+def _arc_native_attention_enabled():
+    from backend.xpu.config import is_native_attention_enabled
+    return is_native_attention_enabled()
+
+
 def attention_basic(q, k, v, heads, mask=None, attn_precision=None, skip_reshape=False):
     attn_precision = get_attn_precision(attn_precision)
 
@@ -332,7 +337,47 @@ def attention_pytorch(q, k, v, heads, mask=None, attn_precision=None, skip_resha
             (q, k, v),
         )
 
-    out = torch.nn.functional.scaled_dot_product_attention(q, k, v, attn_mask=mask, dropout_p=0.0, is_causal=False)
+    # Arc-Forge: Use chunked attention for Intel XPU to bypass 4GB allocation limit
+    if memory_management.is_intel_xpu() and _arc_native_attention_enabled():
+        from backend.xpu.attention import attention_xpu_chunked
+
+        # GQA (Grouped Query Attention): q/k head counts differ on Flux/SD3.
+        # Forwarded into the chunked path so its internal SDPA calls expand
+        # keys/values correctly instead of silently mis-shaping the output.
+        enable_gqa = q.shape[1] != k.shape[1]
+
+        try:
+            out = attention_xpu_chunked(q, k, v, attn_mask=mask, dropout_p=0.0, is_causal=False, enable_gqa=enable_gqa)
+            # Bug (pre-existing, found via real E2E generation): this early return used
+            # to skip the merge-heads reshape below entirely, handing callers a raw
+            # (b, heads, seq, dim_head) tensor where they expect (b, seq, heads*dim_head)
+            # -- every XPU generation crashed the moment attention output reached the
+            # next Linear layer (e.g. to_out), with a shape mismatch that looked like a
+            # dtype/quantization bug at first glance (see backend/operations.py) but was
+            # really just a missing reshape here.
+            return out.transpose(1, 2).reshape(b, -1, heads * dim_head)
+        except memory_management.OOM_EXCEPTION:
+            print("[Arc-Forge] Attention SDPA/Chunked OOMed. Falling back to Sub-Quadratic.")
+            q, k, v = map(
+                lambda t: t.transpose(1, 2).reshape(b, -1, heads * dim_head),
+                (q, k, v),
+            )
+            # q/k/v are now merged-head 3D tensors regardless of the caller's original
+            # skip_reshape -- always pass False so attention_sub_quad unpacks a 3D shape
+            # instead of trying `b, _, _, dim_head = query.shape` on a 3D tensor.
+            return attention_sub_quad(q, k, v, heads, mask, attn_precision, False)
+
+    try:
+        out = torch.nn.functional.scaled_dot_product_attention(q, k, v, attn_mask=mask, dropout_p=0.0, is_causal=False)
+    except memory_management.OOM_EXCEPTION:
+        q, k, v = map(
+            lambda t: t.transpose(1, 2).reshape(b, -1, heads * dim_head),
+            (q, k, v),
+        )
+        # Same fix as the chunked-attention fallback above: q/k/v are merged-head
+        # 3D tensors now, so attention_split must not re-derive a 4D shape.
+        return attention_split(q, k, v, heads, mask, attn_precision, False)
+    
     out = (
         out.transpose(1, 2).reshape(b, -1, heads * dim_head)
     )
@@ -427,7 +472,10 @@ def pytorch_attention_single_head_spatial(q, k, v):
     return out
 
 
-if memory_management.xformers_enabled():
+if memory_management.is_intel_xpu() and _arc_native_attention_enabled():
+    print("Using native XPU attention")
+    attention_function = attention_pytorch
+elif memory_management.xformers_enabled():
     print("Using xformers cross attention")
     attention_function = attention_xformers
 elif memory_management.pytorch_attention_enabled():
@@ -440,7 +488,10 @@ else:
     print("Using sub quadratic optimization for cross attention")
     attention_function = attention_sub_quad
 
-if memory_management.xformers_enabled_vae():
+if memory_management.is_intel_xpu() and _arc_native_attention_enabled():
+    print("Using native XPU attention for VAE")
+    attention_function_single_head_spatial = pytorch_attention_single_head_spatial
+elif memory_management.xformers_enabled_vae():
     print("Using xformers attention for VAE")
     attention_function_single_head_spatial = xformers_attention_single_head_spatial
 elif memory_management.pytorch_attention_enabled():

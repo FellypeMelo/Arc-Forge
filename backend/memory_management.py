@@ -5,6 +5,7 @@ import time
 import psutil
 import torch
 import platform
+import os
 
 from enum import Enum
 from backend import stream, utils
@@ -56,21 +57,91 @@ if args.directml is not None:
     print("Using directml with device: {}".format(torch_directml.device_name(device_index)))
 
 try:
-    import intel_extension_for_pytorch as ipex
+    from backend.xpu.device import is_xpu_available as _xpu_hardware_available
+    xpu_available = _xpu_hardware_available()
+except Exception:
+    pass
 
-    if torch.xpu.is_available():
-        xpu_available = True
-except:
-    # Native PyTorch 2.5+ supports XPU directly without IPEX
-    try:
-        if hasattr(torch, 'xpu') and torch.xpu.is_available():
-            xpu_available = True
-    except:
-        pass
+
+def is_intel_xpu():
+    global cpu_state
+    global xpu_available
+    if cpu_state == CPUState.GPU:
+        if xpu_available:
+            return True
+    return False
+
+
+def get_torch_device():
+    global directml_enabled
+    global cpu_state
+    if directml_enabled:
+        global directml_device
+        return directml_device
+    if cpu_state == CPUState.MPS:
+        return torch.device("mps")
+    if cpu_state == CPUState.CPU:
+        return torch.device("cpu")
+    else:
+        if is_intel_xpu():
+            return torch.device("xpu", torch.xpu.current_device())
+        
+        try:
+            if torch.cuda.is_available():
+                return torch.device("cuda", torch.cuda.current_device())
+        except:
+            pass
+            
+        return torch.device("cpu")
+
+
+def get_total_memory(dev=None, torch_total_too=False):
+    global directml_enabled
+    if dev is None:
+        dev = get_torch_device()
+
+    if hasattr(dev, 'type') and (dev.type == 'cpu' or dev.type == 'mps'):
+        mem_total = psutil.virtual_memory().total
+        mem_total_torch = mem_total
+    else:
+        if directml_enabled:
+            mem_total = 1024 * 1024 * 1024  # TODO
+            mem_total_torch = mem_total
+        elif is_intel_xpu():
+            stats = torch.xpu.memory_stats(dev)
+            mem_reserved = stats.get('reserved_bytes.all.current', 0)
+            mem_total_torch = mem_reserved
+            mem_total = torch.xpu.get_device_properties(dev).total_memory
+        elif torch.cuda.is_available():
+            stats = torch.cuda.memory_stats(dev)
+            mem_reserved = stats.get('reserved_bytes.all.current', 0)
+            _, mem_total_cuda = torch.cuda.mem_get_info(dev)
+            mem_total_torch = mem_reserved
+            mem_total = mem_total_cuda
+        else:
+            mem_total = 1024 * 1024 * 1024
+            mem_total_torch = mem_total
+
+    if torch_total_too:
+        return (mem_total, mem_total_torch)
+    else:
+        return mem_total
+
 
 # =========================================
 # Arc-Forge: Intel Arc GPU Auto-Detection
 # =========================================
+# NOTE: VAE_ALWAYS_TILED is declared here (instead of further below, where it
+# used to live) so this block's low-VRAM override isn't clobbered by the
+# unconditional default that runs later during module init.
+#
+# VAE_ALWAYS_TILED forces BOTH encode and decode tiled (the neveroom extension
+# flips it as a crash-prevention override). VAE_ENCODE_ALWAYS_TILED forces only
+# encode: high-res VAE *encode* can exceed 12GB, but *decode* at <=1024px fits
+# comfortably (~4.6GB) and single-shot decode is ~2-3x faster than the 3-pass
+# tiled path, with the existing OOM->tiled fallback in vae.py as a safety net.
+VAE_ALWAYS_TILED = False
+VAE_ENCODE_ALWAYS_TILED = False
 arc_forge_config = None
 if xpu_available:
     try:
@@ -86,12 +157,15 @@ if xpu_available:
             from backend.xpu.config import get_optimal_dtype
             opt_dtype = get_optimal_dtype()
             
-            # Channels Last disabled due to performance regression on B580
-            print(f"[Arc-Forge] Optimization Policy: {opt_dtype} Only (Note: Channels Last disabled for speed)")
-            
+            from backend.xpu.config import is_channels_last_enabled
+            cl_state = "enabled" if is_channels_last_enabled() else "disabled"
+            print(f"[Arc-Forge] Optimization Policy: {opt_dtype} storage (Channels Last {cl_state})")
+
             if arc_forge_config.get('vae_tiled', False):
-                print("[Arc-Forge] Tiled VAE enabled by config (Crash Prevention)")
-                VAE_ALWAYS_TILED = True
+                # Encode-only: high-res encode can exceed VRAM; decode stays
+                # single-shot (fast) with an OOM->tiled fallback in vae.py.
+                print("[Arc-Forge] Tiled VAE ENCODE enabled by config (high-res crash prevention)")
+                VAE_ENCODE_ALWAYS_TILED = True
     except ImportError:
         pass
     except Exception as e:
@@ -132,23 +206,75 @@ class MemoryGovernor:
             return 0
 
     @staticmethod
+    def get_pending_save_memory_mb():
+        """
+        Estimate memory held by images queued for background saving
+        (modules.image_saver_async), so it counts against our VRAM/RAM headroom
+        budget instead of being invisible to the predictive OOM check.
+        """
+        try:
+            from modules import image_saver_async
+            # Assuming ~16MB per 1024x1024 4chan buffer
+            return image_saver_async.get_pending_save_count() * 16
+        except Exception:
+            return 0
+
+    @staticmethod
+    def predictive_oom_check(device, free_mb=None):
+        """
+        Monitor VRAM usage and return True if we are dangerously close to OOM,
+        so the caller can force a cache clear mid-run.
+
+        free_mb: pass this in if the caller already queried free VRAM this
+        step (as backend.sampling.sampling_function does) to avoid a second
+        torch.xpu.memory_stats() device query for the same information.
+        """
+        if not is_intel_xpu():
+            return False
+
+        if free_mb is None:
+            free_mb = MemoryGovernor.get_free_vram_mb(device)
+        total_mb = total_vram
+        pending_save_mb = MemoryGovernor.get_pending_save_memory_mb()
+
+        # Effective usage including pending-async-save starvation risk
+        usage = (total_mb - free_mb + pending_save_mb) / total_mb
+        
+        if usage > 0.92:
+            print(f"[Arc-Forge] ⚠️ VRAM CRITICAL ({usage:.1%}). Predictive OOM Triggered!")
+            return True
+        return False
+
+    @staticmethod
     def check_and_clear(device, required_mb=0):
         """
+        Arc-Forge: Proactive Memory Management.
         Checks if we have enough memory + headroom.
-        If tight, performs aggressive cleanup.
+        If fragmented or tight, performs aggressive cleanup.
         """
+        from backend.xpu.stats import get_xpu_fragmentation_stats
+        
         headroom = MemoryGovernor.get_headroom_mb()
         free_mb = MemoryGovernor.get_free_vram_mb(device)
         
-        # 1. Check if we are safe
+        # 1. Immediate Safety Check
         if free_mb > (required_mb + headroom):
-            return True # Safe to proceed/skip unload
+            # Even if we have space, check fragmentation
+            if is_intel_xpu():
+                frag = get_xpu_fragmentation_stats(device)
+                # If fragmentation > 35% and we are in the "Danger Zone" (less than 2.5GB total free)
+                if frag['factor'] > 0.35 and free_mb < 2560:
+                    print(f"[MemoryGovernor] 🧩 High Fragmentation Detected ({frag['factor']:.1%}). Triggering Defrag...")
+                    soft_empty_cache(True)
+            return True 
             
         # 2. Tight: Try Cleanup
-        soft_empty_cache()
+        soft_empty_cache(True)
         if is_intel_xpu():
             try:
                 torch.xpu.empty_cache()
+                import gc
+                gc.collect()
             except:
                 pass
                 
@@ -157,68 +283,12 @@ class MemoryGovernor:
         if free_mb > (required_mb + headroom):
             return True
             
-        # 4. Dangerous: Less than critical shutdown limit (512MB)
-        if free_mb < 512:
-            print(f"[MemoryGovernor] 🚨 CRITICAL LOW MEMORY: {free_mb:.0f}MB Free. Force Unload!")
-            return False # Signal needed to unload everything
+        # 4. Critical: If still not enough, signal model unload
+        if free_mb < (required_mb + 512):
+            print(f"[MemoryGovernor] 🚨 CRITICAL LOW MEMORY: {free_mb:.0f}MB Free. Required: {required_mb:.0f}MB + Headroom. Force Unload!")
+            return False 
             
-        return False # Signal needed to unload some things
-
-
-def is_intel_xpu():
-    global cpu_state
-    global xpu_available
-    if cpu_state == CPUState.GPU:
-        if xpu_available:
-            return True
-    return False
-
-
-def get_torch_device():
-    global directml_enabled
-    global cpu_state
-    if directml_enabled:
-        global directml_device
-        return directml_device
-    if cpu_state == CPUState.MPS:
-        return torch.device("mps")
-    if cpu_state == CPUState.CPU:
-        return torch.device("cpu")
-    else:
-        if is_intel_xpu():
-            return torch.device("xpu", torch.xpu.current_device())
-        else:
-            return torch.device(torch.cuda.current_device())
-
-
-def get_total_memory(dev=None, torch_total_too=False):
-    global directml_enabled
-    if dev is None:
-        dev = get_torch_device()
-
-    if hasattr(dev, 'type') and (dev.type == 'cpu' or dev.type == 'mps'):
-        mem_total = psutil.virtual_memory().total
-        mem_total_torch = mem_total
-    else:
-        if directml_enabled:
-            mem_total = 1024 * 1024 * 1024  # TODO
-            mem_total_torch = mem_total
-        elif is_intel_xpu():
-            stats = torch.xpu.memory_stats(dev)
-            mem_reserved = stats['reserved_bytes.all.current']
-            mem_total_torch = mem_reserved
-            mem_total = torch.xpu.get_device_properties(dev).total_memory
-        else:
-            stats = torch.cuda.memory_stats(dev)
-            mem_reserved = stats['reserved_bytes.all.current']
-            _, mem_total_cuda = torch.cuda.mem_get_info(dev)
-            mem_total_torch = mem_reserved
-            mem_total = mem_total_cuda
-
-    if torch_total_too:
-        return (mem_total, mem_total_torch)
-    else:
-        return mem_total
+        return False
 
 
 total_vram = get_total_memory(get_torch_device()) / (1024 * 1024)
@@ -231,14 +301,14 @@ except:
     pass
 
 try:
-    OOM_EXCEPTION = torch.cuda.OutOfMemoryError
-except:
+    # torch.OutOfMemoryError is a single unified exception class shared by every
+    # backend's allocator (CUDA, XPU, MPS) as of PyTorch 2.x -- torch.cuda.OutOfMemoryError
+    # is just an alias for it. Catching this narrow type (instead of a broad
+    # RuntimeError/Exception tuple) means real bugs during attention/model-load
+    # aren't silently mistaken for OOM and swallowed by retry/fallback logic.
+    OOM_EXCEPTION = torch.OutOfMemoryError
+except AttributeError:
     OOM_EXCEPTION = Exception
-
-# Arc-Forge: XPU needs RuntimeError catch for memory failures
-# XPU memory errors often manifest as RuntimeError or MemoryError
-if xpu_available:
-    OOM_EXCEPTION = (RuntimeError, MemoryError, Exception)
 
 if directml_enabled:
     OOM_EXCEPTION = Exception
@@ -273,7 +343,7 @@ else:
 def is_nvidia():
     global cpu_state
     if cpu_state == CPUState.GPU:
-        if torch.version.cuda:
+        if hasattr(torch.version, 'cuda') and torch.version.cuda:
             return True
     return False
 
@@ -287,12 +357,13 @@ VAE_DTYPES = [torch.float32]
 
 try:
     if is_nvidia():
-        torch_version = torch.version.__version__
-        if int(torch_version[0]) >= 2:
-            if ENABLE_PYTORCH_ATTENTION == False and args.attention_split == False and args.attention_quad == False:
-                ENABLE_PYTORCH_ATTENTION = True
-            if torch.cuda.is_bf16_supported() and torch.cuda.get_device_properties(torch.cuda.current_device()).major >= 8:
-                VAE_DTYPES = [torch.bfloat16] + VAE_DTYPES
+        if torch.cuda.is_available():
+            torch_version = torch.version.__version__
+            if int(torch_version[0]) >= 2:
+                if ENABLE_PYTORCH_ATTENTION == False and args.attention_split == False and args.attention_quad == False:
+                    ENABLE_PYTORCH_ATTENTION = True
+                if torch.cuda.is_bf16_supported() and torch.cuda.get_device_properties(torch.cuda.current_device()).major >= 8:
+                    VAE_DTYPES = [torch.bfloat16] + VAE_DTYPES
     if is_intel_xpu():
         if args.attention_split == False and args.attention_quad == False:
             ENABLE_PYTORCH_ATTENTION = True
@@ -305,12 +376,11 @@ if is_intel_xpu():
 if args.vae_in_cpu:
     VAE_DTYPES = [torch.float32]
 
-VAE_ALWAYS_TILED = False
-
 if ENABLE_PYTORCH_ATTENTION:
-    torch.backends.cuda.enable_math_sdp(True)
-    torch.backends.cuda.enable_flash_sdp(True)
-    torch.backends.cuda.enable_mem_efficient_sdp(True)
+    if torch.cuda.is_available():
+        torch.backends.cuda.enable_math_sdp(True)
+        torch.backends.cuda.enable_flash_sdp(True)
+        torch.backends.cuda.enable_mem_efficient_sdp(True)
 
 if args.always_low_vram:
     set_vram_to = VRAMState.LOW_VRAM
@@ -361,12 +431,16 @@ def get_torch_device_name(device):
             except:
                 allocator_backend = ""
             return "{} {} : {}".format(device, torch.cuda.get_device_name(device), allocator_backend)
+        elif device.type == "xpu":
+            return "{} {}".format(device, torch.xpu.get_device_name(device))
         else:
             return "{}".format(device.type)
     elif is_intel_xpu():
         return "{} {}".format(device, torch.xpu.get_device_name(device))
-    else:
+    elif torch.cuda.is_available():
         return "CUDA {}: {}".format(device, torch.cuda.get_device_name(device))
+    else:
+        return str(device)
 
 
 try:
@@ -613,13 +687,6 @@ class LoadedModel:
 
         self.model.refresh_loras()
 
-        if is_intel_xpu() and not args.disable_ipex_hijack:
-            # torch.xpu.optimize is IPEX-specific, may not exist in native PyTorch XPU
-            try:
-                self.real_model = torch.xpu.optimize(self.real_model.eval(), inplace=True, auto_kernel_selection=True, graph_mode=True)
-            except AttributeError:
-                pass  # Native PyTorch XPU doesn't have optimize()
-
         return self.real_model
 
     def model_unload(self, avoid_model_moving=False):
@@ -808,7 +875,38 @@ def load_models_gpu(models, memory_required=0, hard_memory_preservation=0):
         if vram_set_state == VRAMState.NO_VRAM:
             model_gpu_memory_when_using_cpu_swap = 0
 
+        # Arc-Forge: Apply block-level offloading only when the model actually
+        # doesn't fit in VRAM (model_gpu_memory_when_using_cpu_swap != -1, set
+        # above only when estimated_remaining_memory < 0). The old check
+        # (vram_set_state in (LOW_VRAM, NORMAL_VRAM)) fires for NORMAL_VRAM too,
+        # which is the *default* state for any card with headroom -- e.g. SD1.5
+        # on a 12GB Arc card fits entirely in VRAM (do_not_need_cpu_swap=True)
+        # yet still paid per-block swap overhead for zero benefit.
+        if is_intel_xpu() and model_gpu_memory_when_using_cpu_swap != -1:
+            try:
+                from backend.xpu.block_manager import patch_model_for_block_offload
+                # We apply it to the underlying model if it's large (UNet/Transformer)
+                if hasattr(loaded_model.model, 'model'):
+                    print(f"[Arc-Forge] Activating Block-Level Offloading for {loaded_model.model.model.__class__.__name__}")
+                    patch_model_for_block_offload(loaded_model.model.model)
+            except Exception as e:
+                print(f"[Arc-Forge] Failed to activate Block-Level Offloading: {e}")
+
         loaded_model.model_load(model_gpu_memory_when_using_cpu_swap)
+
+        # Arc-Forge: opt-in channels_last (NHWC) memory format for conv-heavy
+        # UNet weights -- see backend.xpu.config.is_channels_last_enabled().
+        # Only reformats 4D (conv) weights; Linear/attention weights are
+        # untouched by memory_format and pass through unaffected.
+        if is_intel_xpu() and hasattr(loaded_model.model, 'model'):
+            from backend.xpu.config import is_channels_last_enabled
+            if is_channels_last_enabled():
+                try:
+                    loaded_model.model.model.to(memory_format=torch.channels_last)
+                    print(f"[Arc-Forge] Applied channels_last memory format to {loaded_model.model.model.__class__.__name__}")
+                except Exception as e:
+                    print(f"[Arc-Forge] Failed to apply channels_last: {e}")
+
         current_loaded_models.insert(0, loaded_model)
 
     moving_time = time.perf_counter() - execution_start_time
@@ -885,6 +983,38 @@ def unet_dtype(device=None, model_params=0, supported_dtypes=[torch.float16, tor
 
     if args.unet_in_fp8_e5m2:
         return torch.float8_e5m2
+
+    # Arc-Forge: FP8 policy for Arc GPUs. Single source of truth is
+    # backend.xpu.config.get_optimal_dtype(), which reflects the user's
+    # "Precision Mode" setting (scripts/arc_settings.py). An explicit
+    # "FP8 (Turbo)" choice is honored regardless of VRAM size.
+    #
+    # For "Auto" precision the gate is MODEL-SIZE-AWARE, not total-VRAM-aware:
+    # FP8 *storage* on Arc buys VRAM but NO compute speedup -- the weight is
+    # dequantized FP8->FP16 before every matmul (backend/operations_xpu.py) and
+    # the whole weights_manual_cast path runs. So FP8 is only worth it when the
+    # FP16-resident model would not fit with headroom for activations / VAE /
+    # text-encoder. When it fits, fall through to FP16 so the per-forward dequant
+    # + manual-cast path is skipped entirely (need_manual_cast == False).
+    if is_intel_xpu() and hasattr(torch, 'float8_e4m3fn'):
+        from backend.xpu.config import get_optimal_dtype
+        if get_optimal_dtype() == torch.float8_e4m3fn:
+            print("[Arc-Forge] Using Native FP8 for UNet (Precision Mode: FP8 Turbo)")
+            return torch.float8_e4m3fn
+        # Reserve 40% of VRAM for activations / VAE decode / text-encoder /
+        # controlnet; keep the UNet FP16-resident only if it fits in the rest.
+        # model_params == 0 (unknown size) preserves the old conservative
+        # behavior: auto-FP8 under tight VRAM.
+        fp16_weight_mb = (model_params * 2) / (1024 * 1024) if model_params > 0 else float('inf')
+        vram_budget_mb = total_vram * 0.60
+        if fp16_weight_mb > vram_budget_mb:
+            print(f"[Arc-Forge] Auto-Enabling Native FP8 for UNet "
+                  f"(FP16 weights {fp16_weight_mb / 1024:.1f}GB exceed "
+                  f"{vram_budget_mb / 1024:.1f}GB budget)")
+            return torch.float8_e4m3fn
+        print(f"[Arc-Forge] UNet fits FP16-resident "
+              f"({fp16_weight_mb / 1024:.1f}GB weights) -- skipping FP8 dequant path")
+        # fall through to normal FP16/BF16 selection below
 
     for candidate in supported_dtypes:
         if candidate == torch.float16:
@@ -1052,14 +1182,6 @@ def device_should_use_non_blocking(device):
     # return True #TODO: figure out why this causes memory issues on Nvidia and possibly others
 
 
-def force_channels_last():
-    if args.force_channels_last:
-        return True
-
-    # TODO
-    return False
-
-
 def cast_to_device(tensor, device, dtype, copy=False):
     device_supports_cast = False
     if tensor.dtype == torch.float32 or tensor.dtype == torch.float16:
@@ -1108,17 +1230,6 @@ def pytorch_attention_enabled():
     return ENABLE_PYTORCH_ATTENTION
 
 
-def pytorch_attention_flash_attention():
-    global ENABLE_PYTORCH_ATTENTION
-    if ENABLE_PYTORCH_ATTENTION:
-        # TODO: more reliable way of checking for flash attention?
-        if is_nvidia():  # pytorch flash attention only works on Nvidia
-            return True
-        if is_intel_xpu():
-            return True
-    return False
-
-
 def force_upcast_attention_dtype():
     upcast = args.force_upcast_attention
     try:
@@ -1142,22 +1253,27 @@ def get_free_memory(dev=None, torch_free_too=False):
         mem_free_torch = mem_free_total
     else:
         if directml_enabled:
-            mem_free_total = 1024 * 1024 * 1024
-            mem_free_torch = mem_free_total
+            mem_total = 1024 * 1024 * 1024
+            mem_free_total = mem_total
+            mem_free_torch = mem_total
         elif is_intel_xpu():
             stats = torch.xpu.memory_stats(dev)
-            mem_active = stats['active_bytes.all.current']
-            mem_reserved = stats['reserved_bytes.all.current']
+            mem_active = stats.get('active_bytes.all.current', 0)
+            mem_reserved = stats.get('reserved_bytes.all.current', 0)
             mem_free_torch = mem_reserved - mem_active
             mem_free_xpu = torch.xpu.get_device_properties(dev).total_memory - mem_reserved
             mem_free_total = mem_free_xpu + mem_free_torch
-        else:
+        elif torch.cuda.is_available():
             stats = torch.cuda.memory_stats(dev)
-            mem_active = stats['active_bytes.all.current']
-            mem_reserved = stats['reserved_bytes.all.current']
+            mem_active = stats.get('active_bytes.all.current', 0)
+            mem_reserved = stats.get('reserved_bytes.all.current', 0)
             mem_free_cuda, _ = torch.cuda.mem_get_info(dev)
             mem_free_torch = mem_reserved - mem_active
             mem_free_total = mem_free_cuda + mem_free_torch
+        else:
+            mem_total = 1024 * 1024 * 1024
+            mem_free_total = mem_total
+            mem_free_torch = mem_total
 
     if torch_free_too:
         return (mem_free_total, mem_free_torch)
@@ -1223,36 +1339,37 @@ def should_use_fp16(device=None, model_params=0, prioritize_performance=True, ma
     if is_intel_xpu():
         return True
 
-    if torch.version.hip:
+    if hasattr(torch.version, 'hip') and torch.version.hip:
         return True
 
-    props = torch.cuda.get_device_properties("cuda")
-    if props.major >= 8:
-        return True
+    if torch.cuda.is_available():
+        props = torch.cuda.get_device_properties("cuda")
+        if props.major >= 8:
+            return True
 
-    if props.major < 6:
-        return False
-
-    nvidia_10_series = ["1080", "1070", "titan x", "p3000", "p3200", "p4000", "p4200", "p5000", "p5200", "p6000", "1060", "1050", "p40", "p100", "p6", "p4"]
-    for x in nvidia_10_series:
-        if x in props.name.lower():
-            if manual_cast:
-                # For storage dtype
-                free_model_memory = (get_free_memory() * 0.9 - minimum_inference_memory())
-                if (not prioritize_performance) or model_params * 4 > free_model_memory:
-                    return True
-            else:
-                # For computation dtype
-                return False  # Flux on 1080 can store model in fp16 to reduce swap, but computation must be fp32, otherwise super slow.
-
-    if props.major < 7:
-        return False
-
-    # FP16 is just broken on these cards
-    nvidia_16_series = ["1660", "1650", "1630", "T500", "T550", "T600", "MX550", "MX450", "CMP 30HX", "T2000", "T1000", "T1200"]
-    for x in nvidia_16_series:
-        if x in props.name:
+        if props.major < 6:
             return False
+
+        nvidia_10_series = ["1080", "1070", "titan x", "p3000", "p3200", "p4000", "p4200", "p5000", "p5200", "p6000", "1060", "1050", "p40", "p100", "p6", "p4"]
+        for x in nvidia_10_series:
+            if x in props.name.lower():
+                if manual_cast:
+                    # For storage dtype
+                    free_model_memory = (get_free_memory() * 0.9 - minimum_inference_memory())
+                    if (not prioritize_performance) or model_params * 4 > free_model_memory:
+                        return True
+                else:
+                    # For computation dtype
+                    return False  # Flux on 1080 can store model in fp16 to reduce swap, but computation must be fp32, otherwise super slow.
+
+        if props.major < 7:
+            return False
+
+        # FP16 is just broken on these cards
+        nvidia_16_series = ["1660", "1650", "1630", "T500", "T550", "T600", "MX550", "MX450", "CMP 30HX", "T2000", "T1000", "T1200"]
+        for x in nvidia_16_series:
+            if x in props.name:
+                return False
 
     return True
 
@@ -1281,21 +1398,22 @@ def should_use_bf16(device=None, model_params=0, prioritize_performance=True, ma
     if is_intel_xpu():
         return True
 
-    if device is None:
-        device = torch.device("cuda")
+    if torch.cuda.is_available():
+        if device is None:
+            device = torch.device("cuda")
 
-    props = torch.cuda.get_device_properties(device)
-    if props.major >= 8:
-        return True
+        props = torch.cuda.get_device_properties(device)
+        if props.major >= 8:
+            return True
 
-    if torch.cuda.is_bf16_supported():
-        # This device is an old enough device but bf16 somewhat reports supported.
-        # So in this case bf16 should only be used as storge dtype
-        if manual_cast:
-            # For storage dtype
-            free_model_memory = (get_free_memory() * 0.9 - minimum_inference_memory())
-            if (not prioritize_performance) or model_params * 4 > free_model_memory:
-                return True
+        if torch.cuda.is_bf16_supported():
+            # This device is an old enough device but bf16 somewhat reports supported.
+            # So in this case bf16 should only be used as storge dtype
+            if manual_cast:
+                # For storage dtype
+                free_model_memory = (get_free_memory() * 0.9 - minimum_inference_memory())
+                if (not prioritize_performance) or model_params * 4 > free_model_memory:
+                    return True
 
     return False
 

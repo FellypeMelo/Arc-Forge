@@ -7,13 +7,7 @@ XPU memory utilities for Intel Arc GPUs
 import torch
 from typing import Optional, Tuple
 
-
-def is_xpu_available() -> bool:
-    """Check if XPU is available."""
-    try:
-        return hasattr(torch, 'xpu') and torch.xpu.is_available()
-    except Exception:
-        return False
+from .device import is_xpu_available
 
 
 def get_free_memory(

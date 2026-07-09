@@ -199,6 +199,37 @@ def set_precision_mode(mode: str):
     _PRECISION_MODE = mode
 
 
+# Whether Arc's chunked native-attention workaround (backend/xpu/attention.py) is
+# used on XPU. Defaults on since it's required to avoid the 4GB single-allocation
+# driver limit; exposed as a UI toggle purely as a debugging escape hatch.
+_NATIVE_ATTENTION_ENABLED = True
+
+def set_native_attention_enabled(enabled: bool):
+    """Set from the UI layer (scripts/arc_settings.py)."""
+    global _NATIVE_ATTENTION_ENABLED
+    _NATIVE_ATTENTION_ENABLED = enabled
+
+def is_native_attention_enabled() -> bool:
+    return _NATIVE_ATTENTION_ENABLED
+
+
+# channels_last (NHWC) memory format for the UNet. Validated end-to-end on
+# real Arc B580 hardware (SD1.5, 2 clean generations): 1.73x faster warm
+# generation (6.84s -> 3.95s @ 512x512/20 steps), correct output both times.
+# Default ON; contradicts an earlier in-code comment claiming a B580
+# regression that this measurement didn't reproduce. Not yet validated on
+# SDXL/Flux -- users on those architectures can disable if it regresses.
+_CHANNELS_LAST_ENABLED = True
+
+def set_channels_last_enabled(enabled: bool):
+    """Set from the UI layer (scripts/arc_settings.py)."""
+    global _CHANNELS_LAST_ENABLED
+    _CHANNELS_LAST_ENABLED = enabled
+
+def is_channels_last_enabled() -> bool:
+    return _CHANNELS_LAST_ENABLED
+
+
 def get_optimal_dtype() -> "torch.dtype":
     """
     Get the optimal data type for Intel Arc GPUs.

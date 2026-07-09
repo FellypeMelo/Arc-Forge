@@ -96,7 +96,7 @@ Enable tiled VAE in the UI:
 
 ## 📊 Performance Tips
 
-1. **Use BF16** - Intel Arc works best with bfloat16
+1. **Use FP16** - Arc-Forge defaults to FP16 (see "Intel Arc" section in Settings; FP8 is experimental)
 2. **Enable SDP Attention** - `--opt-sdp-attention` (auto-enabled)
 3. **Token Merging** - Set ratio to 0.4-0.5 for faster generation
 4. **Close other apps** - Free up VRAM for generation
@@ -111,8 +111,23 @@ Compared to standard Forge, Arc-Forge includes:
 |---------|-------------|
 | 🧠 **Auto GPU Detection** | Identifies your Arc model automatically |
 | ⚙️ **Smart Defaults** | Optimal VRAM and VAE settings per GPU |
-| 🔄 **4GB Chunk Fix** | Workaround for Arc allocation limit |
-| 💾 **Better Memory** | Improved XPU memory management |
+| 🔄 **4GB Chunk Fix** | Chunked attention workaround for Arc's single-allocation limit |
+| 💾 **Better Memory** | Block-level offload + XPU memory management |
+| 🖼️ **NHWC Layout** | channels_last: 1.73x faster on B580 (SD1.5, measured) |
+| ⚡ **OpenVINO (experimental)** | Optional inference path, off by default |
+
+---
+
+## 📖 Project Docs
+
+| Doc | Content |
+|-----|---------|
+| [STATE.md](STATE.md) | Current state, prioritized backlog, blockers |
+| [QUALITY.md](QUALITY.md) | Quality gates for every change |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Components and data flow |
+| [docs/DECISIONS.md](docs/DECISIONS.md) | ADRs (why native XPU and not IPEX, etc.) |
+| [docs/API.md](docs/API.md) | CLI flags + REST API (`/sdapi/v1/*`) |
+| [docs/BENCHMARKS.md](docs/BENCHMARKS.md) | Performance log (schema + results) |
 
 ---
 

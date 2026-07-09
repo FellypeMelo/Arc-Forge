@@ -1,8 +1,11 @@
+import functools
 import math
 import torch
 from torch import nn
 from einops import rearrange, repeat
 from backend.attention import attention_function
+from backend.memory_management import is_intel_xpu
+from backend.xpu.config import is_channels_last_enabled
 from diffusers.configuration_utils import ConfigMixin, register_to_config
 
 
@@ -52,12 +55,20 @@ def apply_control(h, control, name):
     return h
 
 
+@functools.lru_cache(maxsize=None)
+def _timestep_embedding_freqs(half, max_period, device):
+    # Depends only on (half, max_period, device), all constant for a loaded
+    # model -- cached so this isn't rebuilt on the CPU and re-uploaded on
+    # every single UNet forward pass (every cond/uncond batch of every step).
+    return torch.exp(-math.log(max_period) * torch.arange(start=0, end=half, dtype=torch.float32) / half).to(device=device)
+
+
 def timestep_embedding(timesteps, dim, max_period=10000, repeat_only=False):
     # Consistent with Kohya to reduce differences between model training and inference.
     # Will be 0.005% slower than ComfyUI but Forge outweigh image quality than speed.
     if not repeat_only:
         half = dim // 2
-        freqs = torch.exp(-math.log(max_period) * torch.arange(start=0, end=half, dtype=torch.float32) / half).to(device=timesteps.device)
+        freqs = _timestep_embedding_freqs(half, max_period, timesteps.device)
         args = timesteps[:, None].float() * freqs[None]
         embedding = torch.cat([torch.cos(args), torch.sin(args)], dim=-1)
         if dim % 2:
@@ -321,7 +332,15 @@ class SpatialTransformer(nn.Module):
             x = block(x, context=context[i], transformer_options=transformer_options)
         if self.use_linear:
             x = self.proj_out(x)
-        x = rearrange(x, 'b (h w) c -> b c h w', h=h, w=w).contiguous()
+        x = rearrange(x, 'b (h w) c -> b c h w', h=h, w=w)
+        # Preserve channels_last (NHWC) on Arc: a bare .contiguous() reverts to
+        # NCHW row-major, forcing an implicit reformat before every conv that
+        # follows (proj_out here + all downstream ResBlock convs) against the
+        # NHWC weights -- exactly the layout thrash channels_last aims to avoid.
+        if is_intel_xpu() and is_channels_last_enabled():
+            x = x.contiguous(memory_format=torch.channels_last)
+        else:
+            x = x.contiguous()
         if not self.use_linear:
             x = self.proj_out(x)
         return x + x_in

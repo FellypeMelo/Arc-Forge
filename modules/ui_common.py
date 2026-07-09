@@ -132,6 +132,13 @@ def save_files(js_data, images, do_make_zip, index):
         if file:
             writer.writerow([parsed_infotexts[0]['Prompt'], parsed_infotexts[0]['Seed'], data["width"], data["height"], data["sampler_name"], data["cfg_scale"], data["steps"], filenames[0], parsed_infotexts[0]['Negative prompt'], data["sd_model_name"], data["sd_model_hash"]])
 
+    if shared.opts.save_images_async:
+        # save_image() above may have only queued these saves to a background
+        # process; the zip-building block right below reads the files back
+        # from disk immediately, so it must wait for the writes to land first.
+        from modules.image_saver_async import wait_for_saves
+        wait_for_saves()
+
     # Make Zip
     if do_make_zip:
         p.all_seeds = [parameters['Seed'] for parameters in parsed_infotexts]

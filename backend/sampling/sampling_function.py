@@ -126,14 +126,26 @@ def cond_cat(c_list):
     return out
 
 
+_cond_mark_cache = {}
+
+
 def compute_cond_mark(cond_or_uncond, sigmas):
+    # cond_mark's value depends only on (cond_or_uncond, batch size, device,
+    # dtype) -- all constant for the life of a sampling run -- but this is
+    # called once per to_run batch per step. Cache it instead of rebuilding a
+    # CPU list + doing a fresh host-to-device copy every single step.
     cond_or_uncond_size = int(sigmas.shape[0])
+    key = (tuple(cond_or_uncond), cond_or_uncond_size, sigmas.device, sigmas.dtype)
+    cached = _cond_mark_cache.get(key)
+    if cached is not None:
+        return cached
 
     cond_mark = []
     for cx in cond_or_uncond:
         cond_mark += [cx] * cond_or_uncond_size
 
     cond_mark = torch.Tensor(cond_mark).to(sigmas)
+    _cond_mark_cache[key] = cond_mark
     return cond_mark
 
 
@@ -153,10 +165,10 @@ def compute_cond_indices(cond_or_uncond, sigmas):
 
 def calc_cond_uncond_batch(model, cond, uncond, x_in, timestep, model_options):
     out_cond = torch.zeros_like(x_in)
-    out_count = torch.ones_like(x_in) * 1e-37
+    out_count = torch.full_like(x_in, 1e-37)
 
     out_uncond = torch.zeros_like(x_in)
-    out_uncond_count = torch.ones_like(x_in) * 1e-37
+    out_uncond_count = torch.full_like(x_in, 1e-37)
 
     COND = 0
     UNCOND = 1
@@ -190,7 +202,18 @@ def calc_cond_uncond_batch(model, cond, uncond, x_in, timestep, model_options):
         if memory_management.signal_empty_cache:
             memory_management.soft_empty_cache()
 
+        # free_memory is queried once here and threaded through to the Arc-Forge
+        # predictive OOM check below (instead of that check re-querying
+        # torch.xpu.memory_stats() itself) to avoid a redundant device query
+        # on every conditioning batch of every sampling step.
         free_memory = memory_management.get_free_memory(x_in.device)
+
+        # Arc-Forge: Predictive OOM Hook
+        if memory_management.is_intel_xpu():
+            free_mb = free_memory / (1024.0 * 1024.0)
+            if memory_management.MemoryGovernor.predictive_oom_check(x_in.device, free_mb=free_mb):
+                print("[Arc-Forge] 🌊 VRAM Depth Warning: Forcing cache clear to avoid OOM...")
+                memory_management.soft_empty_cache(True)
 
         if (not args.disable_gpu_warning) and x_in.device.type == 'cuda':
             free_memory_mb = free_memory / (1024.0 * 1024.0)
@@ -231,7 +254,19 @@ def calc_cond_uncond_batch(model, cond, uncond, x_in, timestep, model_options):
             patches = p.patches
 
         batch_chunks = len(cond_or_uncond)
-        input_x = torch.cat(input_x)
+        # torch.cat on a length-1 list still forces a full copy; alias instead.
+        input_x = input_x[0] if len(input_x) == 1 else torch.cat(input_x)
+
+        # Arc-Forge: match the UNet weights' opt-in channels_last format (see
+        # backend.memory_management.load_models_gpu). Conv2d needs matching
+        # input/weight memory format to realize the speedup measured on Arc
+        # B580 -- converting only the weights and leaving activations
+        # contiguous would trigger an implicit reformat on every call instead.
+        if memory_management.is_intel_xpu() and input_x.dim() == 4:
+            from backend.xpu.config import is_channels_last_enabled
+            if is_channels_last_enabled():
+                input_x = input_x.to(memory_format=torch.channels_last)
+
         c = cond_cat(c)
         timestep_ = torch.cat([timestep] * batch_chunks)
 
@@ -359,6 +394,10 @@ def sampling_function(self, denoiser_params, cond_scale, cond_composition):
     for modifier in model_options.get('conditioning_modifiers', []):
         model, x, timestep, uncond, cond, cond_scale, model_options, seed = modifier(model, x, timestep, uncond, cond, cond_scale, model_options, seed)
 
+    # Arc-Forge: Advance DeepCache step counter
+    if hasattr(unet_patcher.model, '_xpu_deepcache'):
+        unet_patcher.model._xpu_deepcache.next_step()
+
     denoised, cond_pred, uncond_pred = sampling_function_inner(model, x, timestep, uncond, cond, cond_scale, model_options, seed, return_full=True)
     return denoised, cond_pred, uncond_pred
 
@@ -392,6 +431,20 @@ def sampling_prepare(unet, x):
     real_model = unet.model
 
     percent_to_timestep_function = lambda p: real_model.predictor.percent_to_sigma(p)
+
+    if memory_management.is_intel_xpu():
+        from backend.xpu.vae_cache import get_vae_cache
+
+        # Reset VAE Cache to prevent stale tile leaks
+        get_vae_cache().clear()
+
+        # DeepCache deliberately NOT enabled: the current implementation caches
+        # the OUTER high-resolution UNet blocks (input_blocks[0..3] + last output
+        # blocks) whose outputs depend on the per-step latent, so it saves almost
+        # no compute (the cheap convs), holds ~8 feature maps in VRAM for the whole
+        # run, degrades quality on skip steps, and desyncs on 2nd-order samplers.
+        # Real DeepCache caches the DEEP low-res features -- revisit only with a
+        # correct block selection. Disabling is a net win (speed + quality + VRAM).
 
     for cnet in unet.list_controlnets():
         cnet.pre_run(real_model, percent_to_timestep_function)

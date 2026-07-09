@@ -30,6 +30,8 @@ class Condition:
         return True
 
     def concat(self, others):
+        if not others:
+            return self.cond  # torch.cat of a single item still forces a copy
         conds = [self.cond]
         for x in others:
             conds.append(x.cond)
@@ -57,6 +59,8 @@ class ConditionCrossAttn(Condition):
         return True
 
     def concat(self, others):
+        if not others:
+            return self.cond  # torch.cat of a single item still forces a copy
         conds = [self.cond]
         crossattn_max_len = self.cond.shape[1]
         for x in others:

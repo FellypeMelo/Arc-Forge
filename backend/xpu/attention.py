@@ -54,6 +54,7 @@ def attention_xpu_chunked(
     attn_mask: Optional[torch.Tensor] = None,
     dropout_p: float = 0.0,
     is_causal: bool = False,
+    enable_gqa: bool = False,
 ) -> torch.Tensor:
     """
     Chunked scaled dot-product attention for Intel Arc GPUs.
@@ -103,9 +104,19 @@ def attention_xpu_chunked(
             query, key, value,
             attn_mask=attn_mask,
             dropout_p=dropout_p,
-            is_causal=is_causal
+            is_causal=is_causal,
+            enable_gqa=enable_gqa
         )
-    
+
+    if enable_gqa:
+        # GQA (query/key have different head counts, e.g. Flux/SD3): the
+        # batch-flatten chunking below assumes q/k/v share a head count, so it
+        # isn't safe here. Chunk along the query sequence dimension instead --
+        # that only ever slices query, so it works regardless of how many
+        # heads key/value have; SDPA's own enable_gqa handles the head-count
+        # mismatch per chunk exactly as it would for the unchunked call above.
+        return _attention_xpu_chunked_by_sequence(query, key, value, attn_mask, dropout_p, is_causal, allocation_limit)
+
     # Calculate optimal chunk size
     batch_limit = max(1, allocation_limit // (seq_len * source_len * bytes_per_element))
     num_chunks = (total_batch + batch_limit - 1) // batch_limit
@@ -164,5 +175,53 @@ def attention_xpu_chunked(
     # Reshape back to original format
     if is_4d:
         result = result.reshape(batch_size, num_heads, seq_len, head_dim)
-    
+
+    return result
+
+
+def _attention_xpu_chunked_by_sequence(
+    query: torch.Tensor,
+    key: torch.Tensor,
+    value: torch.Tensor,
+    attn_mask: Optional[torch.Tensor],
+    dropout_p: float,
+    is_causal: bool,
+    allocation_limit: int,
+) -> torch.Tensor:
+    """
+    Query-sequence-length chunking for GQA attention: slices only the query
+    tensor, so it stays correct when key/value have a different head count.
+    """
+    seq_len = query.size(-2)
+    bytes_per_element = query.element_size()
+
+    batch_dims = query.shape[:-2]
+    total_batch = 1
+    for d in batch_dims:
+        total_batch *= d
+
+    source_len = key.size(-2)
+    denom = max(1, total_batch * source_len * bytes_per_element)
+    chunk_size = max(1, allocation_limit // denom)
+
+    result = torch.empty_like(query)
+    for start in range(0, seq_len, chunk_size):
+        end = min(start + chunk_size, seq_len)
+        q_chunk = query[..., start:end, :]
+
+        mask_chunk = None
+        if attn_mask is not None:
+            if attn_mask.ndim >= 2 and attn_mask.size(-2) == seq_len:
+                mask_chunk = attn_mask[..., start:end, :]
+            else:
+                mask_chunk = attn_mask
+
+        result[..., start:end, :] = torch.nn.functional.scaled_dot_product_attention(
+            q_chunk, key, value,
+            attn_mask=mask_chunk,
+            dropout_p=dropout_p,
+            is_causal=is_causal,
+            enable_gqa=True,
+        )
+
     return result

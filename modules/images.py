@@ -624,6 +624,68 @@ def save_image_with_geninfo(image, geninfo, filename, extension=None, existing_p
         image.save(filename, format=image_format, quality=opts.jpeg_quality)
 
 
+def _atomically_save_image(image_to_save, info, filename_without_extension, extension, existing_pnginfo=None, pnginfo_section_name='parameters', replace_action='Replace'):
+    """
+    Save image with .tmp extension first to avoid a race condition where another
+    process detects a new image in the directory before it's fully written.
+
+    Shared by the synchronous save path (save_image, below) and the
+    background-process save path (modules.image_saver_async) so both write
+    files identically instead of maintaining two copies of this logic.
+    """
+    temp_file_path = f"{filename_without_extension}.tmp"
+
+    save_image_with_geninfo(image_to_save, info, temp_file_path, extension, existing_pnginfo=existing_pnginfo, pnginfo_section_name=pnginfo_section_name)
+
+    filename = filename_without_extension + extension
+    without_extension = filename_without_extension
+    if replace_action != "Replace":
+        n = 0
+        while os.path.exists(filename):
+            n += 1
+            without_extension = f"{filename_without_extension}-{n}"
+            filename = without_extension + extension
+    os.replace(temp_file_path, filename)
+    return without_extension
+
+
+def export_side_files(image, info, fullfn_without_extension, extension, *, save_txt, export_for_4chan, target_side_length, img_downscale_threshold, existing_pnginfo=None, pnginfo_section_name='parameters', replace_action='Replace'):
+    """
+    Writes the optional downscaled-JPG ("4chan") export and the .txt sidecar
+    for an already-saved image. Shared by the synchronous and background-process
+    (modules.image_saver_async) save paths. Returns txt_fullfn, or None.
+    """
+    fullfn = fullfn_without_extension + extension
+    oversize = image.width > target_side_length or image.height > target_side_length
+    if export_for_4chan and (oversize or os.stat(fullfn).st_size > img_downscale_threshold * 1024 * 1024):
+        ratio = image.width / image.height
+        resize_to = None
+        if oversize and ratio > 1:
+            resize_to = round(target_side_length), round(image.height * target_side_length / image.width)
+        elif oversize:
+            resize_to = round(image.width * target_side_length / image.height), round(target_side_length)
+
+        if resize_to is not None:
+            try:
+                # Resizing image with LANCZOS could throw an exception if e.g. image mode is I;16
+                jpg_image = image.resize(resize_to, LANCZOS)
+            except Exception:
+                jpg_image = image.resize(resize_to)
+
+            try:
+                _atomically_save_image(jpg_image, info, fullfn_without_extension, ".jpg", existing_pnginfo, pnginfo_section_name, replace_action)
+            except Exception as e:
+                errors.display(e, "saving image as downscaled JPG")
+
+    if save_txt and info is not None:
+        txt_fullfn = f"{fullfn_without_extension}.txt"
+        with open(txt_fullfn, "w", encoding="utf8") as file:
+            file.write(f"{info}\n")
+        return txt_fullfn
+
+    return None
+
+
 def save_image(image, path, basename, seed=None, prompt=None, extension='png', info=None, short_filename=False, no_prompt=False, grid=False, pnginfo_section_name='parameters', p=None, existing_info=None, forced_filename=None, suffix="", save_to_dirs=None):
     """Save an image.
 
@@ -717,25 +779,6 @@ def save_image(image, path, basename, seed=None, prompt=None, extension='png', i
     fullfn = params.filename
     info = params.pnginfo.get(pnginfo_section_name, None)
 
-    def _atomically_save_image(image_to_save, filename_without_extension, extension):
-        """
-        save image with .tmp extension to avoid race condition when another process detects new image in the directory
-        """
-        temp_file_path = f"{filename_without_extension}.tmp"
-
-        save_image_with_geninfo(image_to_save, info, temp_file_path, extension, existing_pnginfo=params.pnginfo, pnginfo_section_name=pnginfo_section_name)
-
-        filename = filename_without_extension + extension
-        without_extension = filename_without_extension
-        if shared.opts.save_images_replace_action != "Replace":
-            n = 0
-            while os.path.exists(filename):
-                n += 1
-                without_extension = f"{filename_without_extension}-{n}"
-                filename = without_extension + extension
-        os.replace(temp_file_path, filename)
-        return without_extension
-
     fullfn_without_extension, extension = os.path.splitext(params.filename)
     if hasattr(os, 'statvfs'):
         max_name_len = os.statvfs(path).f_namemax
@@ -743,36 +786,63 @@ def save_image(image, path, basename, seed=None, prompt=None, extension='png', i
         params.filename = fullfn_without_extension + extension
         fullfn = params.filename
 
-    fullfn_without_extension = _atomically_save_image(image, fullfn_without_extension, extension)
+    if opts.save_images_async:
+        from modules.image_saver_async import save_image_async
+
+        replace_action = shared.opts.save_images_replace_action
+        worker_replace_action = replace_action
+        if replace_action != "Replace":
+            # Resolve the collision-avoidance suffix (e.g. "-1") synchronously
+            # in the main process instead of leaving it to the background
+            # worker: the worker computes it AFTER save_image() has already
+            # returned, so the caller (already_saved_as, the returned fullfn,
+            # and callers like the UI's manual Save button) would otherwise
+            # get the pre-collision name -- a name that's never actually
+            # written to disk. Reserve it with an empty placeholder so a
+            # second image later in the same batch doesn't pick the same
+            # name, and tell the worker to skip its own (now redundant, and
+            # by then wrong) collision check for the main file.
+            n = 0
+            candidate = fullfn_without_extension
+            while os.path.exists(candidate + extension):
+                n += 1
+                candidate = f"{fullfn_without_extension}-{n}"
+            fullfn_without_extension = candidate
+            fullfn = fullfn_without_extension + extension
+            open(fullfn, 'a').close()
+            worker_replace_action = "Replace"
+
+        save_image_async(image, fullfn, info=info, params={
+            'extension': extension,
+            'existing_pnginfo': params.pnginfo,
+            'pnginfo_section_name': pnginfo_section_name,
+            'replace_action': worker_replace_action,
+            'save_txt': opts.save_txt,
+            'export_for_4chan': opts.export_for_4chan,
+            'target_side_length': opts.target_side_length,
+            'img_downscale_threshold': opts.img_downscale_threshold
+        })
+        # The background worker (modules.image_saver_async) writes the side files
+        # itself, from the same params dict, once the main save completes. The
+        # filename above is already fully resolved (see reservation above), so
+        # it's the true name the worker will write -- not a pre-collision guess.
+        txt_fullfn = f"{fullfn_without_extension}.txt" if opts.save_txt and info is not None else None
+    else:
+        fullfn_without_extension = _atomically_save_image(image, info, fullfn_without_extension, extension, params.pnginfo, pnginfo_section_name, shared.opts.save_images_replace_action)
+
+        txt_fullfn = export_side_files(
+            image, info, fullfn_without_extension, extension,
+            save_txt=opts.save_txt,
+            export_for_4chan=opts.export_for_4chan,
+            target_side_length=opts.target_side_length,
+            img_downscale_threshold=opts.img_downscale_threshold,
+            existing_pnginfo=params.pnginfo,
+            pnginfo_section_name=pnginfo_section_name,
+            replace_action=shared.opts.save_images_replace_action,
+        )
+
     fullfn = fullfn_without_extension + extension
     image.already_saved_as = fullfn
-
-    oversize = image.width > opts.target_side_length or image.height > opts.target_side_length
-    if opts.export_for_4chan and (oversize or os.stat(fullfn).st_size > opts.img_downscale_threshold * 1024 * 1024):
-        ratio = image.width / image.height
-        resize_to = None
-        if oversize and ratio > 1:
-            resize_to = round(opts.target_side_length), round(image.height * opts.target_side_length / image.width)
-        elif oversize:
-            resize_to = round(image.width * opts.target_side_length / image.height), round(opts.target_side_length)
-
-        if resize_to is not None:
-            try:
-                # Resizing image with LANCZOS could throw an exception if e.g. image mode is I;16
-                image = image.resize(resize_to, LANCZOS)
-            except Exception:
-                image = image.resize(resize_to)
-        try:
-            _ = _atomically_save_image(image, fullfn_without_extension, ".jpg")
-        except Exception as e:
-            errors.display(e, "saving image as downscaled JPG")
-
-    if opts.save_txt and info is not None:
-        txt_fullfn = f"{fullfn_without_extension}.txt"
-        with open(txt_fullfn, "w", encoding="utf8") as file:
-            file.write(f"{info}\n")
-    else:
-        txt_fullfn = None
 
     script_callbacks.image_saved_callback(params)
 

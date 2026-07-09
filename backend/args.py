@@ -39,7 +39,6 @@ upcast.add_argument("--disable-attention-upcast", action="store_true")
 parser.add_argument("--disable-xformers", action="store_true")
 
 parser.add_argument("--directml", type=int, nargs="?", metavar="DIRECTML_DEVICE", const=-1)
-parser.add_argument("--disable-ipex-hijack", action="store_true")
 
 vram_group = parser.add_mutually_exclusive_group()
 vram_group.add_argument("--always-gpu", action="store_true")

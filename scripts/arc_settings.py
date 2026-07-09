@@ -41,11 +41,31 @@ def on_ui_settings():
     shared.opts.add_option(
         "arc_enable_native_attention",
         shared.OptionInfo(
-            False,
-            "Enable ArcAttention (High Performance)",
+            True,
+            "Enable Native XPU Chunked Attention",
             gr.Checkbox,
             section=section
-        ).info("Experimental: Forces Cross Attention Optimization to 'ArcAttention'.")
+        ).info("Works around Arc's 4GB single-allocation driver limit. Disable only for debugging (falls back to standard PyTorch/xformers attention dispatch).")
+    )
+
+    shared.opts.add_option(
+        "arc_vae_caching",
+        shared.OptionInfo(
+            False,
+            "Enable VAE Tile Content Cache",
+            gr.Checkbox,
+            section=section
+        ).info("Skips redundant VAE decodes for byte-identical latents. Exact-match cache, not perceptual/fuzzy. Off by default: the only wired-in call sites today (final image decode, hires-fix decode) always see a unique latent, so every lookup is a guaranteed miss that still pays a blocking device-to-host hash -- pure overhead, no benefit, until this is wired into the live-preview decode path where repeated identical frames can actually occur.")
+    )
+
+    shared.opts.add_option(
+        "arc_channels_last",
+        shared.OptionInfo(
+            True,
+            "Use channels_last (NHWC) Memory Format",
+            gr.Checkbox,
+            section=section
+        ).info("Validated on real Arc B580 hardware: 1.73x faster warm generation (SD1.5), correct output. Not yet validated on SDXL/Flux -- disable if you see a regression on those.")
     )
 
 script_callbacks.on_ui_settings(on_ui_settings)
@@ -66,9 +86,15 @@ try:
         config.set_precision_mode(mode)
         print(f"[Arc-Forge] Precision Mode Applied: {mode}")
 
-        if getattr(shared.opts, "arc_enable_native_attention", False):
-            print("[Arc-Forge] Enforcing ArcAttention Optimization...")
-            shared.opts.cross_attention_optimization = "ArcAttention"
+        native_attention = getattr(shared.opts, "arc_enable_native_attention", True)
+        config.set_native_attention_enabled(native_attention)
+        if not native_attention:
+            print("[Arc-Forge] Native XPU Chunked Attention disabled by user setting.")
+
+        channels_last = getattr(shared.opts, "arc_channels_last", True)
+        config.set_channels_last_enabled(channels_last)
+        if channels_last:
+            print("[Arc-Forge] channels_last memory format enabled (experimental).")
 
     script_callbacks.on_app_started(on_app_started)
 

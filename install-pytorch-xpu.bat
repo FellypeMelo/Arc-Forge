@@ -17,7 +17,7 @@ echo Choose PyTorch version:
 echo ========================================
 echo.
 echo [1] STABLE (Recommended)
-echo     PyTorch 2.7.x - Tested and reliable
+echo     PyTorch 2.12.x - Latest stable with native XPU support
 echo.
 echo [2] NIGHTLY (Bleeding Edge)
 echo     Latest features, may have bugs
@@ -26,6 +26,22 @@ echo [3] Cancel
 echo.
 
 set /p choice="Enter your choice (1/2/3): "
+
+set "VENV_DIR=.\venv"
+if not exist "%VENV_DIR%\Scripts\python.exe" (
+    set "VENV_DIR=.\.venv"
+)
+
+if not exist "%VENV_DIR%\Scripts\python.exe" (
+    echo.
+    echo [ERROR] Virtual environment not found in .\venv or .\.venv
+    echo Please create a virtual environment first.
+    pause
+    goto end
+)
+
+set "PYTHON_EXE=%VENV_DIR%\Scripts\python.exe"
+set "PIP_CMD="%PYTHON_EXE%" -m pip"
 
 if "%choice%"=="1" goto stable
 if "%choice%"=="2" goto nightly
@@ -36,14 +52,14 @@ goto invalid
 echo.
 echo Installing PyTorch Stable (XPU)...
 echo.
-.\venv\Scripts\pip.exe install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/xpu --upgrade
+%PIP_CMD% install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/xpu --upgrade
 goto verify
 
 :nightly
 echo.
 echo Installing PyTorch Nightly (XPU)...
 echo.
-.\venv\Scripts\pip.exe install --pre torch torchvision torchaudio --index-url https://download.pytorch.org/whl/nightly/xpu --upgrade
+%PIP_CMD% install --pre torch torchvision torchaudio --index-url https://download.pytorch.org/whl/nightly/xpu --upgrade
 goto verify
 
 :verify
@@ -51,7 +67,7 @@ echo.
 echo ========================================
 echo Verifying installation...
 echo ========================================
-.\venv\Scripts\python.exe -c "import torch; print(f'PyTorch version: {torch.__version__}'); print(f'XPU available: {torch.xpu.is_available()}')"
+"%PYTHON_EXE%" -c "import torch; print(f'PyTorch version: {torch.__version__}'); print(f'XPU available: {hasattr(torch, \"xpu\") and torch.xpu.is_available()}')"
 echo.
 echo Installation complete!
 echo.

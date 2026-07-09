@@ -143,6 +143,10 @@ class VAE:
             pixel_samples = torch.empty((samples_in.shape[0], 3, round(samples_in.shape[2] * self.downscale_ratio), round(samples_in.shape[3] * self.downscale_ratio)), device=self.output_device)
             for x in range(0, samples_in.shape[0], batch_number):
                 samples = samples_in[x:x + batch_number].to(self.vae_dtype).to(self.device)
+                # Transfer in the model's native (smaller) dtype first, upcast to
+                # fp32 only after -- upcasting before the transfer would double
+                # both the PCIe bytes moved and the peak VRAM held for the
+                # fp32 buffer, on a card where VRAM headroom is the priority.
                 pixel_samples[x:x + batch_number] = torch.clamp((self.first_stage_model.decode(samples).to(self.output_device).float() + 1.0) / 2.0, min=0.0, max=1.0)
         except memory_management.OOM_EXCEPTION as e:
             # Arc-Forge Recovery System
@@ -183,7 +187,7 @@ class VAE:
         return output.movedim(1, -1)
 
     def encode_inner(self, pixel_samples):
-        if memory_management.VAE_ALWAYS_TILED:
+        if memory_management.VAE_ALWAYS_TILED or memory_management.VAE_ENCODE_ALWAYS_TILED:
             return self.encode_tiled(pixel_samples)
 
         regulation = self.patcher.model_options.get("model_vae_regulation", None)

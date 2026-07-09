@@ -76,6 +76,7 @@ options_templates.update(options_section(('saving-images', "Saving images/grids"
 
     "notification_audio": OptionInfo(True, "Play notification sound after image generation").info("notification.mp3 should be present in the root directory").needs_reload_ui(),
     "notification_volume": OptionInfo(100, "Notification sound volume", gr.Slider, {"minimum": 0, "maximum": 100, "step": 1}).info("in %"),
+    "save_images_async": OptionInfo(False, "Save images in a background process (saves memory for high-res)").info("experimental; may cause issues with immediate UI display"),
 }))
 
 options_templates.update(options_section(('saving-paths', "Paths for saving", "saving"), {

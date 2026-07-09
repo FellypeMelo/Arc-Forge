@@ -864,7 +864,31 @@ def process_images(p: StableDiffusionProcessing) -> Processed:
         sd_samplers.fix_p_invalid_sampler_and_scheduler(p)
 
         with profiling.Profiler():
-            res = process_images_inner(p)
+            if memory_management.is_intel_xpu():
+                try:
+                    from backend.xpu.safety import XPUCaptureContext
+
+                    # NOTE: do NOT force SDPBackend.FLASH_ATTENTION here. Measured on
+                    # real Arc B580 hardware: this torch-xpu build has no flash
+                    # attention kernel compiled for XPU at all, so forcing it made
+                    # every single generation raise "No available kernel. Aborting
+                    # execution." (uncaught -- XPUCaptureContext doesn't recognize
+                    # that message as an XPU/OOM error, so it propagated raw and
+                    # crashed the whole request). Letting PyTorch's own SDPA backend
+                    # selection run unconstrained was also ~13x faster in the same
+                    # benchmark, since forcing MATH/EFFICIENT explicitly bypassed
+                    # whatever kernel the default heuristic picks on this hardware.
+                    with XPUCaptureContext("Main Generation Loop"):
+                        res = process_images_inner(p)
+                except Exception as e:
+                    from backend.xpu.safety import GracefulError
+                    if isinstance(e, GracefulError):
+                        # Friendly error already logged by context, just return an empty Processed or similar
+                        print(f"[Arc-Forge] Generation halted safely: {e}")
+                        return Processed(p, [], info=str(e))
+                    raise e
+            else:
+                res = process_images_inner(p)
 
     finally:
         # restore original options
@@ -1179,6 +1203,10 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
 
     if p.scripts is not None:
         p.scripts.postprocess(p, res)
+
+    if opts.save_images_async:
+        from modules.image_saver_async import wait_for_saves
+        wait_for_saves()
 
     return res
 

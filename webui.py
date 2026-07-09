@@ -3,6 +3,20 @@ from __future__ import annotations
 import os
 import time
 
+# Arc-Forge: Intel Arc Low-Level Driver Tuning
+# (IPEX_XPU_ONEDNN_LAYOUT deliberately omitted: it's an intel_extension_for_pytorch-namespaced
+# setting, and this fork targets native PyTorch XPU wheels, not IPEX -- see requirements_versions.txt)
+os.environ['ONEDNN_PRIMITIVE_CACHE_CAPACITY'] = '1024'
+os.environ['SYCL_PI_LEVEL_ZERO_USE_IMMEDIATE_COMMAND_LISTS'] = '1'
+# Persist JIT-compiled SYCL/SPIR-V kernels to disk across launches. Without this,
+# every process start (and every new tensor shape) re-JITs kernels from scratch,
+# inflating startup and the first generation by many seconds. ONEDNN_PRIMITIVE_CACHE
+# above is in-process only and does not survive a restart. Safe to clear on a
+# driver/torch upgrade (SYCL invalidates stale entries automatically).
+os.environ.setdefault('SYCL_CACHE_PERSISTENT', '1')
+# Prevent SYCL runtime from spamming logs on minor warnings
+os.environ['ZE_DEBUG'] = '0'
+
 from fastapi import Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
