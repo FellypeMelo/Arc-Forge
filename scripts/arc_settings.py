@@ -68,6 +68,36 @@ def on_ui_settings():
         ).info("Validated on real Arc B580 hardware: 1.73x faster warm generation (SD1.5), correct output. Not yet validated on SDXL/Flux -- disable if you see a regression on those.")
     )
 
+    shared.opts.add_option(
+        "openvino_enable",
+        shared.OptionInfo(
+            False,
+            "Enable OpenVINO UNet acceleration (Experimental, Requires Restart)",
+            gr.Checkbox,
+            section=section
+        ).info("Runs the UNet through the OpenVINO runtime (IR cached under models/OpenVINO). Text encoder and VAE stay on torch/XPU. LoRA and ControlNet are NOT supported on this path (ControlNet raises an explicit error).")
+    )
+
+    shared.opts.add_option(
+        "openvino_int8",
+        shared.OptionInfo(
+            False,
+            "OpenVINO INT8 UNet (NNCF, Experimental)",
+            gr.Checkbox,
+            section=section
+        ).info("Quantizes the OpenVINO UNet to INT8 via NNCF (weight compression). Halves UNet weight memory; speedup depends on model/hardware. Requires OpenVINO enabled. A separate INT8 IR is cached under models/OpenVINO/<hash>_int8.")
+    )
+
+    shared.opts.add_option(
+        "openvino_int8_dataset",
+        shared.OptionInfo(
+            "",
+            "OpenVINO INT8 calibration dataset (optional)",
+            gr.Textbox,
+            section=section
+        ).info("Leave empty for offline weight-only INT8. Set to a dataset name (e.g. 'conceptual_captions') for hybrid quantization with larger speedup -- requires network access on first quantization.")
+    )
+
 script_callbacks.on_ui_settings(on_ui_settings)
 
 # Arc-Forge: Apply Settings to Backend

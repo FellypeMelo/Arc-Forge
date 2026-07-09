@@ -1,196 +1,268 @@
+"""OpenVINO inference path for Arc-Forge (opt-in, off by default).
+
+Design (see docs/DECISIONS.md ADR-009 / ADR-012):
+  OpenVINO accelerates the *UNet only*. The text encoder(s) and VAE stay on the
+  torch/XPU path. Rationale:
+    * ClassicTextProcessingEngine drives the CLIP transformer directly in torch
+      (per-layer hidden states for clip-skip, textual-inversion token embedding
+      replacement, final_layer_norm, text_projection). A compiled OV text encoder
+      is an opaque graph that cannot satisfy that contract -> it used to crash at
+      classic_engine.py:85 (`text_encoder.transformer...`). Keeping CLIP in torch
+      removes that crash and preserves all prompt features.
+    * The Forge VAE patcher wraps a rich IntegratedAutoencoderKL (process_in/out,
+      tiled decode, Arc OOM-recovery ladder). Replacing it with a bare OV wrapper
+      breaks that contract. The torch VAE already runs well on Arc.
+  The UNet is ~95% of diffusion compute, so UNet-only OV captures the benefit
+  while staying compatible with the rest of the Forge pipeline.
+
+Limitations:
+  * LoRA / ControlNet do not cross the compiled UNet. ControlNet now raises an
+    explicit error instead of silently being ignored.
+  * SDXL `y` reaching the UNet is already the Fourier-embedded conditioning
+    vector; raw `time_ids` are reconstructed from the latent spatial size
+    (correct for standard txt2img/img2img; original!=target size is a documented
+    edge case).
+"""
+
 import os
 import torch
 import logging
-import json
-import shutil
-import tempfile
+
 from modules import shared, paths
-from backend import memory_management
 
 logger = logging.getLogger(__name__)
 
 OPENVINO_AVAILABLE = False
 try:
-    import openvino
+    import openvino  # noqa: F401
     from optimum.intel import OVStableDiffusionPipeline, OVStableDiffusionXLPipeline
     OPENVINO_AVAILABLE = True
 except ImportError:
     pass
+
+
+# SDXL diffusers/OV UNet consumes added conditioning as text_embeds(1280) + time_ids(6).
+SDXL_TEXT_EMBED_DIM = 1280
+# SDXL latent -> pixel scale factor (VAE downsamples by 8).
+SDXL_VAE_SCALE_FACTOR = 8
+
 
 def is_enabled():
     if not OPENVINO_AVAILABLE:
         return False
     return getattr(shared.opts, 'openvino_enable', False)
 
-def get_cache_dir(model_hash):
-    d = os.path.join(paths.models_path, "OpenVINO", model_hash)
+
+def int8_enabled():
+    """INT8 (NNCF) weight compression of the OV UNet, opt-in. See ADR-012."""
+    if not OPENVINO_AVAILABLE:
+        return False
+    return getattr(shared.opts, 'openvino_int8', False)
+
+
+def get_cache_dir(model_hash, int8=False):
+    suffix = f"{model_hash}_int8" if int8 else model_hash
+    d = os.path.join(paths.models_path, "OpenVINO", suffix)
     os.makedirs(d, exist_ok=True)
     return d
 
+
+def _compiled_cache_dir(ir_dir):
+    """Directory where the OV runtime persists *compiled* kernels (ov::cache_dir).
+
+    Without this OpenVINO only caches the exported IR and recompiles kernels on
+    every load; pointing CACHE_DIR here persists the compiled blobs.
+    """
+    d = os.path.join(ir_dir, "ov_compiled_cache")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def _ov_load_config(ir_dir):
+    return {"CACHE_DIR": _compiled_cache_dir(ir_dir)}
+
+
 class OpenVINOUNetWrapper(torch.nn.Module):
-    def __init__(self, ov_unet, config):
+    """Torch-facing UNet that delegates the forward pass to an OpenVINO runtime.
+
+    Presents the attribute surface KModel / UnetPatcher / memory_management expect
+    (storage/computation dtype, *_device) while holding no real torch parameters
+    (weights live in the OV compiled model).
+    """
+
+    def __init__(self, ov_unet, config, is_sdxl=None, vae_scale_factor=SDXL_VAE_SCALE_FACTOR):
         super().__init__()
         self.ov_unet = ov_unet
         self.config = config
+
+        # Forge memory-management / KModel contract.
         self.dtype = torch.float32
+        self.storage_dtype = torch.float32
+        self.computation_dtype = torch.float32
         self.device = torch.device("cpu")
         self.load_device = torch.device("cpu")
         self.offload_device = torch.device("cpu")
         self.initial_device = torch.device("cpu")
 
-        self.is_sdxl = config.get("addition_embed_type", None) == "text_time"
+        if is_sdxl is None:
+            try:
+                is_sdxl = config.get("addition_embed_type", None) == "text_time"
+            except AttributeError:
+                is_sdxl = False
+        self.is_sdxl = is_sdxl
+        self.vae_scale_factor = vae_scale_factor
+
+    def _build_time_ids(self, x, dtype):
+        """Reconstruct raw SDXL time_ids from the latent spatial size.
+
+        Order matches backend/diffusion_engine/sdxl.py:
+            [orig_h, orig_w, crop_top, crop_left, target_h, target_w]
+        For standard txt2img/img2img orig == target == actual pixel size.
+        """
+        h = int(x.shape[-2]) * self.vae_scale_factor
+        w = int(x.shape[-1]) * self.vae_scale_factor
+        crop_top = int(getattr(shared.opts, 'sdxl_crop_top', 0) or 0)
+        crop_left = int(getattr(shared.opts, 'sdxl_crop_left', 0) or 0)
+        ids = torch.tensor([[h, w, crop_top, crop_left, h, w]], dtype=dtype)
+        return ids.repeat(int(x.shape[0]), 1)
 
     def forward(self, x, timesteps, context=None, y=None, control=None, transformer_options={}, **kwargs):
-        inputs = {
-            "sample": x,
-            "timestep": timesteps,
-            "encoder_hidden_states": context
-        }
+        if control is not None:
+            raise NotImplementedError(
+                "OpenVINO UNet path does not support ControlNet (control residuals "
+                "cannot cross the compiled graph). Disable ControlNet or turn off "
+                "OpenVINO (Settings > Intel Arc > openvino_enable)."
+            )
 
-        if self.is_sdxl and y is not None:
-            if y.shape[-1] >= 1280:
-                text_embeds = y[..., :1280]
-                time_ids = y[..., 1280:]
-                inputs["added_cond_kwargs"] = {
-                    "text_embeds": text_embeds,
-                    "time_ids": time_ids
-                }
+        out_device, out_dtype = x.device, x.dtype
+
+        # OV runtime consumes CPU tensors; it runs its own precision on the target
+        # device. Keep it simple and numerically safe with float32 on CPU.
+        sample = x.detach().to(device="cpu", dtype=torch.float32)
+        timestep = timesteps.detach().to(device="cpu", dtype=torch.float32)
+        encoder_hidden_states = context.detach().to(device="cpu", dtype=torch.float32)
+
+        inputs = dict(
+            sample=sample,
+            timestep=timestep,
+            encoder_hidden_states=encoder_hidden_states,
+            return_dict=False,
+        )
+
+        if self.is_sdxl:
+            if y is None:
+                raise ValueError("OpenVINO SDXL UNet requires the pooled/time conditioning vector `y`.")
+            inputs["text_embeds"] = y[..., :SDXL_TEXT_EMBED_DIM].detach().to(device="cpu", dtype=torch.float32)
+            inputs["time_ids"] = self._build_time_ids(x, dtype=torch.float32)
 
         output = self.ov_unet(**inputs)
 
-        if isinstance(output, tuple):
-            return output[0]
+        if isinstance(output, (tuple, list)):
+            noise = output[0]
         elif hasattr(output, "sample"):
-            return output.sample
+            noise = output.sample
         else:
-            return output[0]
+            noise = output
 
-class OpenVINOVAEWrapper(torch.nn.Module):
-    def __init__(self, ov_vae_encoder, ov_vae_decoder, config):
-        super().__init__()
-        self.encoder = ov_vae_encoder
-        self.decoder = ov_vae_decoder
-        self.config = config
-        self.dtype = torch.float32
-        self.device = torch.device("cpu")
-        self.load_device = torch.device("cpu")
-        self.offload_device = torch.device("cpu")
-        self.initial_device = torch.device("cpu")
+        if not torch.is_tensor(noise):
+            noise = torch.as_tensor(noise)
+        return noise.to(device=out_device, dtype=out_dtype)
 
-    def encode(self, x):
-        results = self.encoder(sample=x)
 
-        if isinstance(results, tuple):
-            moments = results[0]
-        elif hasattr(results, "latent_sample"):
-            moments = results.latent_sample
-        else:
-            moments = results
+def _quantization_config(int8):
+    """Build an OVWeightQuantizationConfig for INT8 UNet compression, or None.
 
-        class FakeDist:
-            def sample(self, generator=None):
-                if moments.shape[1] > 4:
-                    mean, logvar = torch.chunk(moments, 2, dim=1)
-                    std = torch.exp(0.5 * logvar)
-                    return mean + std * torch.randn_like(mean)
-                return moments
+    Weight-only INT8 (dataset=None) is offline-safe and halves UNet weight memory.
+    A calibration dataset (hybrid quantization) yields larger speedups but needs
+    network access; expose it via the `openvino_int8_dataset` option when set.
+    """
+    if not int8:
+        return None
+    try:
+        from optimum.intel import OVWeightQuantizationConfig
+    except ImportError:
+        logger.warning("[OpenVINO] INT8 requested but OVWeightQuantizationConfig unavailable; skipping.")
+        return None
+    dataset = getattr(shared.opts, 'openvino_int8_dataset', '') or None
+    return OVWeightQuantizationConfig(bits=8, dataset=dataset)
 
-            def mode(self):
-                if moments.shape[1] > 4:
-                    mean, _ = torch.chunk(moments, 2, dim=1)
-                    return mean
-                return moments
 
-        class FakeOutput:
-            def __init__(self):
-                self.latent_dist = FakeDist()
+def _export_ir(checkpoint_path, ir_dir, is_sdxl):
+    """One-time export of a single-file checkpoint to an OpenVINO IR pipeline."""
+    import tempfile
+    from diffusers import StableDiffusionPipeline, StableDiffusionXLPipeline
 
-        return FakeOutput()
+    PipelineClass = StableDiffusionXLPipeline if is_sdxl else StableDiffusionPipeline
+    OVPipelineClass = OVStableDiffusionXLPipeline if is_sdxl else OVStableDiffusionPipeline
 
-    def decode(self, z):
-        results = self.decoder(latent_sample=z)
-        if isinstance(results, tuple):
-            return results[0]
-        elif hasattr(results, "sample"):
-            return results.sample
-        return results
+    print(f"[OpenVINO] Converting {os.path.basename(checkpoint_path)} to OpenVINO IR (one-time)...")
+    pipe = PipelineClass.from_single_file(checkpoint_path, load_safety_checker=False)
+    try:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            pipe.save_pretrained(temp_dir)
+            ov_pipe = OVPipelineClass.from_pretrained(temp_dir, export=True)
+            ov_pipe.save_pretrained(ir_dir)
+            del ov_pipe
+    finally:
+        del pipe
+    print(f"[OpenVINO] IR saved to {ir_dir}")
 
-class OpenVINOTextEncoderWrapper(torch.nn.Module):
-    def __init__(self, ov_text_encoder, config):
-        super().__init__()
-        self.ov_text_encoder = ov_text_encoder
-        self.config = config
-        self.dtype = torch.float32
-        self.device = torch.device("cpu")
-        self.load_device = torch.device("cpu")
-        self.offload_device = torch.device("cpu")
-        self.initial_device = torch.device("cpu")
 
-    def forward(self, input_ids, **kwargs):
-        results = self.ov_text_encoder(input_ids=input_ids, **kwargs)
-        return results
+def _ensure_int8_ir(base_ir_dir, int8_ir_dir, is_sdxl):
+    """Produce and cache an INT8-quantized IR pipeline from the base IR."""
+    if os.path.exists(os.path.join(int8_ir_dir, "model_index.json")):
+        return
+    quant_cfg = _quantization_config(True)
+    if quant_cfg is None:
+        raise RuntimeError("INT8 requested but NNCF quantization config could not be built.")
+    OVPipelineClass = OVStableDiffusionXLPipeline if is_sdxl else OVStableDiffusionPipeline
+    print("[OpenVINO] Quantizing UNet to INT8 via NNCF (one-time)...")
+    ov_pipe = OVPipelineClass.from_pretrained(base_ir_dir, quantization_config=quant_cfg)
+    ov_pipe.save_pretrained(int8_ir_dir)
+    del ov_pipe
+    print(f"[OpenVINO] INT8 IR saved to {int8_ir_dir}")
+
 
 def get_components(checkpoint_path, model_hash, is_sdxl=False):
-    cache_dir = get_cache_dir(model_hash)
+    """Return {'unet': OpenVINOUNetWrapper} for the loader to overwrite, or None.
 
-    if not os.path.exists(os.path.join(cache_dir, "model_index.json")):
-        print(f"[OpenVINO] Converting {os.path.basename(checkpoint_path)} to OpenVINO IR...")
+    Only the UNet is provided; the loader keeps the torch text encoder(s) and VAE.
+    """
+    if not OPENVINO_AVAILABLE:
+        return None
+
+    try:
+        base_ir_dir = get_cache_dir(model_hash, int8=False)
+        if not os.path.exists(os.path.join(base_ir_dir, "model_index.json")):
+            _export_ir(checkpoint_path, base_ir_dir, is_sdxl)
+
+        use_int8 = int8_enabled()
+        if use_int8:
+            ir_dir = get_cache_dir(model_hash, int8=True)
+            _ensure_int8_ir(base_ir_dir, ir_dir, is_sdxl)
+        else:
+            ir_dir = base_ir_dir
+
+        print(f"[OpenVINO] Loading IR from {ir_dir} (INT8={use_int8})...")
+        OVPipelineClass = OVStableDiffusionXLPipeline if is_sdxl else OVStableDiffusionPipeline
+        ov_config = _ov_load_config(ir_dir)
         try:
-            from diffusers import StableDiffusionPipeline, StableDiffusionXLPipeline
-
-            PipelineClass = StableDiffusionXLPipeline if is_sdxl else StableDiffusionPipeline
-            OVPipelineClass = OVStableDiffusionXLPipeline if is_sdxl else OVStableDiffusionPipeline
-
-            print("[OpenVINO] Loading PyTorch model for conversion (this may take a while)...")
-            pipe = PipelineClass.from_single_file(checkpoint_path, load_safety_checker=False)
-
-            print("[OpenVINO] Exporting to OpenVINO...")
-            with tempfile.TemporaryDirectory() as temp_dir:
-                pipe.save_pretrained(temp_dir)
-                ov_pipe = OVPipelineClass.from_pretrained(temp_dir, export=True)
-                ov_pipe.save_pretrained(cache_dir)
-
-            del pipe
-            print(f"[OpenVINO] Saved to {cache_dir}")
-
+            ov_pipe = OVPipelineClass.from_pretrained(ir_dir, device="GPU", ov_config=ov_config)
         except Exception as e:
-            print(f"[OpenVINO] Conversion failed: {e}")
-            import traceback
-            traceback.print_exc()
+            print(f"[OpenVINO] GPU load failed ({e}); falling back to AUTO device.")
+            ov_pipe = OVPipelineClass.from_pretrained(ir_dir, ov_config=ov_config)
+
+        if not hasattr(ov_pipe, 'unet') or ov_pipe.unet is None:
+            print("[OpenVINO] Loaded pipeline has no UNet; aborting OV path.")
             return None
 
-    print(f"[OpenVINO] Loading from {cache_dir}...")
-    try:
-        OVPipelineClass = OVStableDiffusionXLPipeline if is_sdxl else OVStableDiffusionPipeline
-        ov_pipe = OVPipelineClass.from_pretrained(cache_dir)
-
-        try:
-            ov_pipe.to("GPU")
-        except Exception as e:
-            print(f"[OpenVINO] GPU not available or failed, using AUTO/CPU: {e}")
-
-        components = {}
-        if hasattr(ov_pipe, 'unet'):
-            components['unet'] = OpenVINOUNetWrapper(ov_pipe.unet, ov_pipe.unet.config)
-
-        if hasattr(ov_pipe, 'vae_encoder') and hasattr(ov_pipe, 'vae_decoder'):
-            components['vae'] = OpenVINOVAEWrapper(ov_pipe.vae_encoder, ov_pipe.vae_decoder, ov_pipe.vae_decoder.config)
-
-        if hasattr(ov_pipe, 'text_encoder'):
-            components['text_encoder'] = OpenVINOTextEncoderWrapper(ov_pipe.text_encoder, ov_pipe.text_encoder.config)
-
-        if hasattr(ov_pipe, 'text_encoder_2'):
-            components['text_encoder_2'] = OpenVINOTextEncoderWrapper(ov_pipe.text_encoder_2, ov_pipe.text_encoder_2.config)
-
-        if hasattr(ov_pipe, 'tokenizer'):
-             components['tokenizer'] = ov_pipe.tokenizer
-        if hasattr(ov_pipe, 'tokenizer_2'):
-             components['tokenizer_2'] = ov_pipe.tokenizer_2
-        if hasattr(ov_pipe, 'scheduler'):
-             components['scheduler'] = ov_pipe.scheduler
-
-        return components
+        unet_config = getattr(ov_pipe.unet, 'config', {})
+        wrapper = OpenVINOUNetWrapper(ov_pipe.unet, unet_config, is_sdxl=is_sdxl)
+        print(f"[OpenVINO] UNet ready (SDXL={is_sdxl}). VAE and text encoder stay on torch/XPU.")
+        return {'unet': wrapper}
 
     except Exception as e:
-        print(f"[OpenVINO] Load failed: {e}")
+        print(f"[OpenVINO] Setup failed: {e}")
+        import traceback
+        traceback.print_exc()
         return None
