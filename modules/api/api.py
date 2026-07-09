@@ -824,7 +824,7 @@ class Api:
         finally:
             shared.state.end()
 
-    def get_memory(self):
+    def get_memory(self, reset: bool = False):
         try:
             import os
             import psutil
@@ -857,7 +857,38 @@ class Api:
                 cuda = {'error': 'unavailable'}
         except Exception as err:
             cuda = {'error': f'{err}'}
-        return models.MemoryResponse(ram=ram, cuda=cuda)
+        # Intel XPU (Arc) memory. torch.cuda is unavailable on a native torch-XPU
+        # build, so the block above returns 'unavailable'. This XPU branch exposes
+        # the real per-process torch allocator peak (torch.xpu.max_memory_allocated).
+        # NOTE: this counts only torch-side allocations (VAE, text encoder, latents).
+        # The OpenVINO UNet runs on the GPU through OV's own runtime, whose device
+        # memory is NOT visible to the torch allocator; measure that at the OS/driver
+        # level (Windows 'GPU Process Memory' perf counter) for the true adapter total.
+        # ?reset=1 zeroes the peak counter so a caller can bracket one generation.
+        try:
+            import torch
+            if hasattr(torch, 'xpu') and torch.xpu.is_available():
+                dev = shared.device if getattr(shared, 'device', None) is not None else torch.device('xpu')
+                if reset:
+                    torch.xpu.reset_peak_memory_stats(dev)
+                props = torch.xpu.get_device_properties(dev)
+                total = int(getattr(props, 'total_memory', 0))
+                alloc_cur = int(torch.xpu.memory_allocated(dev))
+                alloc_peak = int(torch.xpu.max_memory_allocated(dev))
+                resv_cur = int(torch.xpu.memory_reserved(dev))
+                resv_peak = int(torch.xpu.max_memory_reserved(dev))
+                xpu = {
+                    'system': {'free': max(total - resv_cur, 0), 'used': resv_cur, 'total': total},
+                    'allocated': {'current': alloc_cur, 'peak': alloc_peak},
+                    'reserved': {'current': resv_cur, 'peak': resv_peak},
+                    'reset': bool(reset),
+                    'note': 'torch allocator only; OpenVINO UNet GPU memory not included here',
+                }
+            else:
+                xpu = {'error': 'unavailable'}
+        except Exception as err:
+            xpu = {'error': f'{err}'}
+        return models.MemoryResponse(ram=ram, cuda=cuda, xpu=xpu)
 
     def get_extensions_list(self):
         from modules import extensions

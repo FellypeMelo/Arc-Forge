@@ -251,6 +251,7 @@ options_templates.update(options_section(('optimizations', "Optimizations", "sd"
     "openvino_enable": OptionInfo(False, "Enable OpenVINO Acceleration (Intel GPU/CPU)").info("Use OpenVINO for faster inference on Intel Hardware. Models will be converted and cached automatically."),
     "openvino_int8": OptionInfo(False, "OpenVINO INT8 UNet weight compression (NNCF)").info("Weight-only INT8 quantization of the OpenVINO UNet (halves UNet weight memory). Requires 'Enable OpenVINO Acceleration'. Produces a separate cached IR; first use runs a one-time quantization."),
     "openvino_int8_dataset": OptionInfo("", "OpenVINO INT8 calibration dataset").info("Optional dataset name (e.g. conceptual_captions) for hybrid INT8 quantization. Needs network access. Leave empty for offline weight-only INT8."),
+    "openvino_int4": OptionInfo(False, "OpenVINO INT4 UNet weight compression (NNCF)").info("Weight-only INT4 quantization of the OpenVINO UNet (quarters UNet weight memory vs FP16). Requires 'Enable OpenVINO Acceleration'; takes precedence over INT8. Produces a separate cached IR; first use runs a one-time quantization. INT4 saves VRAM but may be slower (extra dequant) and can degrade quality more than INT8."),
 }))
 
 options_templates.update(options_section(('compatibility', "Compatibility", "sd"), {

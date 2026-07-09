@@ -197,9 +197,11 @@ def test_cache_dir_int8_suffix(monkeypatch, tmp_path):
     monkeypatch.setattr(ov, "paths", types.SimpleNamespace(models_path=str(tmp_path)))
     base = ov.get_cache_dir("abc123", int8=False)
     int8 = ov.get_cache_dir("abc123", int8=True)
+    int4 = ov.get_cache_dir("abc123", int4=True)
     assert base.endswith("abc123")
     assert int8.endswith("abc123_int8")
-    assert os.path.isdir(base) and os.path.isdir(int8)
+    assert int4.endswith("abc123_int4")
+    assert os.path.isdir(base) and os.path.isdir(int8) and os.path.isdir(int4)
 
 
 def test_ov_load_config_sets_compiled_cache_dir(tmp_path):
@@ -211,6 +213,16 @@ def test_ov_load_config_sets_compiled_cache_dir(tmp_path):
 
 def test_quantization_config_none_when_disabled():
     assert ov._quantization_config(False) is None
+    assert ov._quantization_config(0) is None
+    assert ov._quantization_config(16) is None
+
+
+def test_quantization_config_bits(monkeypatch):
+    monkeypatch.setattr(ov, "shared", types.SimpleNamespace(opts=_opts(openvino_int8_dataset="")))
+    cfg8 = ov._quantization_config(8)
+    cfg4 = ov._quantization_config(4)
+    assert getattr(cfg8, "bits", None) == 8
+    assert getattr(cfg4, "bits", None) == 4
 
 
 def test_get_components_returns_unet_only(monkeypatch, tmp_path):

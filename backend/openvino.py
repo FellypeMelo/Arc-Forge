@@ -60,8 +60,24 @@ def int8_enabled():
     return getattr(shared.opts, 'openvino_int8', False)
 
 
-def get_cache_dir(model_hash, int8=False):
-    suffix = f"{model_hash}_int8" if int8 else model_hash
+def int4_enabled():
+    """INT4 (NNCF) weight compression of the OV UNet, opt-in. See ADR-015.
+
+    Takes precedence over INT8: quarters the UNet weight footprint vs FP16 at the
+    cost of extra dequant work (and coarser weights). A separate cached IR.
+    """
+    if not OPENVINO_AVAILABLE:
+        return False
+    return getattr(shared.opts, 'openvino_int4', False)
+
+
+def get_cache_dir(model_hash, int8=False, int4=False):
+    if int4:
+        suffix = f"{model_hash}_int4"
+    elif int8:
+        suffix = f"{model_hash}_int8"
+    else:
+        suffix = model_hash
     d = os.path.join(paths.models_path, "OpenVINO", suffix)
     os.makedirs(d, exist_ok=True)
     return d
@@ -181,22 +197,30 @@ class OpenVINOUNetWrapper(torch.nn.Module):
         return noise.to(device=out_device, dtype=out_dtype)
 
 
-def _quantization_config(int8):
-    """Build an OVWeightQuantizationConfig for INT8 UNet compression, or None.
+def _quantization_config(bits):
+    """Build an OVWeightQuantizationConfig for INT8/INT4 UNet compression, or None.
 
-    Weight-only INT8 (dataset=None) is offline-safe and halves UNet weight memory.
-    A calibration dataset (hybrid quantization) yields larger speedups but needs
-    network access; expose it via the `openvino_int8_dataset` option when set.
+    Weight-only quantization (dataset=None) is offline-safe. bits=8 halves and
+    bits=4 quarters the UNet weight memory vs FP16. A calibration dataset (hybrid
+    quantization) yields larger speedups but needs network access; expose it via
+    the `openvino_int8_dataset` option when set (applies to the INT8 path).
+
+    For INT4, group_size=64 is a conservative default that keeps quality closer to
+    INT8 than the coarser per-channel scheme; ratio=1.0 quantizes all eligible
+    layers to 4-bit (no mixed INT8 fallback) so the VRAM saving is fully realized.
     """
-    if not int8:
+    if bits not in (4, 8):
         return None
     try:
         from optimum.intel import OVWeightQuantizationConfig
     except ImportError:
-        logger.warning("[OpenVINO] INT8 requested but OVWeightQuantizationConfig unavailable; skipping.")
+        logger.warning("[OpenVINO] Quantization requested but OVWeightQuantizationConfig unavailable; skipping.")
         return None
-    dataset = getattr(shared.opts, 'openvino_int8_dataset', '') or None
-    return OVWeightQuantizationConfig(bits=8, dataset=dataset)
+    if bits == 8:
+        dataset = getattr(shared.opts, 'openvino_int8_dataset', '') or None
+        return OVWeightQuantizationConfig(bits=8, dataset=dataset)
+    # INT4 weight-only.
+    return OVWeightQuantizationConfig(bits=4, group_size=64, ratio=1.0)
 
 
 def _export_ir(checkpoint_path, ir_dir, is_sdxl):
@@ -226,7 +250,7 @@ def _export_ir(checkpoint_path, ir_dir, is_sdxl):
         # load_in_8bit defaults to True for >1B-param models in optimum-intel, so a
         # bare export of an SDXL UNet is already INT8 weight-compressed. Force it OFF
         # here: this dir is the *FP16* base. INT8 is produced separately, on demand,
-        # by _ensure_int8_ir so the two precisions are cleanly distinct and cached.
+        # by _ensure_quantized_ir so the precisions are cleanly distinct and cached.
         ov_pipe = OVPipelineClass.from_pretrained(temp_dir, export=True, load_in_8bit=False)
         ov_pipe.save_pretrained(ir_dir)
         del ov_pipe
@@ -234,19 +258,19 @@ def _export_ir(checkpoint_path, ir_dir, is_sdxl):
     print(f"[OpenVINO] IR saved to {ir_dir}")
 
 
-def _ensure_int8_ir(base_ir_dir, int8_ir_dir, is_sdxl):
-    """Produce and cache an INT8-quantized IR pipeline from the base IR."""
-    if os.path.exists(os.path.join(int8_ir_dir, "model_index.json")):
+def _ensure_quantized_ir(base_ir_dir, quant_ir_dir, is_sdxl, bits):
+    """Produce and cache an INT8/INT4-quantized IR pipeline from the base IR."""
+    if os.path.exists(os.path.join(quant_ir_dir, "model_index.json")):
         return
-    quant_cfg = _quantization_config(True)
+    quant_cfg = _quantization_config(bits)
     if quant_cfg is None:
-        raise RuntimeError("INT8 requested but NNCF quantization config could not be built.")
+        raise RuntimeError(f"INT{bits} requested but NNCF quantization config could not be built.")
     OVPipelineClass = OVStableDiffusionXLPipeline if is_sdxl else OVStableDiffusionPipeline
-    print("[OpenVINO] Quantizing UNet to INT8 via NNCF (one-time)...")
+    print(f"[OpenVINO] Quantizing UNet to INT{bits} via NNCF (one-time)...")
     ov_pipe = OVPipelineClass.from_pretrained(base_ir_dir, quantization_config=quant_cfg)
-    ov_pipe.save_pretrained(int8_ir_dir)
+    ov_pipe.save_pretrained(quant_ir_dir)
     del ov_pipe
-    print(f"[OpenVINO] INT8 IR saved to {int8_ir_dir}")
+    print(f"[OpenVINO] INT{bits} IR saved to {quant_ir_dir}")
 
 
 def get_components(checkpoint_path, model_hash, is_sdxl=False):
@@ -262,14 +286,19 @@ def get_components(checkpoint_path, model_hash, is_sdxl=False):
         if not os.path.exists(os.path.join(base_ir_dir, "model_index.json")):
             _export_ir(checkpoint_path, base_ir_dir, is_sdxl)
 
-        use_int8 = int8_enabled()
-        if use_int8:
+        # INT4 takes precedence over INT8 when both are set.
+        use_int4 = int4_enabled()
+        use_int8 = int8_enabled() and not use_int4
+        if use_int4:
+            ir_dir = get_cache_dir(model_hash, int4=True)
+            _ensure_quantized_ir(base_ir_dir, ir_dir, is_sdxl, bits=4)
+        elif use_int8:
             ir_dir = get_cache_dir(model_hash, int8=True)
-            _ensure_int8_ir(base_ir_dir, ir_dir, is_sdxl)
+            _ensure_quantized_ir(base_ir_dir, ir_dir, is_sdxl, bits=8)
         else:
             ir_dir = base_ir_dir
 
-        print(f"[OpenVINO] Loading IR from {ir_dir} (INT8={use_int8})...")
+        print(f"[OpenVINO] Loading IR from {ir_dir} (INT8={use_int8}, INT4={use_int4})...")
         OVPipelineClass = OVStableDiffusionXLPipeline if is_sdxl else OVStableDiffusionPipeline
         ov_config = _ov_load_config(ir_dir)
         try:

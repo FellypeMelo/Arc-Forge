@@ -69,6 +69,38 @@ Referência (NÃO é o caminho Forge — all-OV com static shapes, teto): OV FP1
 
 **Veredito:** OV **INT8** vale a pena p/ SDXL@512 em Arc 12GB — ~1.6-2x sobre torch-XPU, cabe na VRAM, sem perda de qualidade visível, metade da VRAM do UNet. OV **FP16** não é viável no hybrid em 12GB (device-loss). Detalhe + fixes em ADR-014.
 
+## OpenVINO — VRAM REAL medida + INT4 (2026-07-09, sessão 2)
+
+GPU OCIOSA/fria antes de medir (`torch.xpu.mem_get_info` used baseline ~1340MB só desktop, sem processo concorrente — ao contrário da sessão 1, que estava sob build llama.cpp). Por isso o **absoluto de it/s desta sessão é ~2x o da sessão 1** (12 vs 6 it/s no INT8@512): it/s deriva com térmico/carga. A comparação justa INT4 vs INT8 é **same-session** (ambos medidos aqui). Dados brutos: `tests/e2e/results_ov_vram_int4.json`.
+
+### Como a VRAM foi medida (2 fontes, honesto)
+
+O `/sdapi/v1/memory` agora tem ramo **XPU** (`torch.xpu.max_memory_allocated`, `?reset=1` zera pico) — mas isso conta **só o alocador torch** (VAE + text encoders + latentes). **O UNet OV roda pelo runtime próprio do OpenVINO (Level-Zero), invisível ao alocador torch.** Os contadores WDDM do Windows (`GPU Process/Adapter Memory\Dedicated Usage`) **também não** enxergam a memória de compute do Arc (mostram ~8MB com 2.3GB alocados). A **verdade do device** vem de `torch.xpu.mem_get_info()` (free/total globais do driver), amostrada de um processo separado durante a geração → pega TUDO (torch + pipeline OV + kernels compilados + baseline desktop). Device total B580 = **11875.6 MB**.
+
+### VRAM real + it/s por resolução (OV hybrid, SDXL, Euler a, cfg7, seed12345, batch1, 20 steps)
+
+| precisão UNet | resolução | it/s (client) | torch pico (MB) | **VRAM total REAL pico (MB)** | livre no pico (MB) | resultado |
+|---|---|---|---|---|---|---|
+| OV INT8 | 512x512 | **11.98** | 2373 | **9566** | 2309 | OK |
+| OV INT8 | 768x768 | 5.33 | 2935 | **10953** | 922 | OK |
+| OV INT8 | 1024x1024 | 3.15 | 3721 | **11461** | **415** | OK (teto) |
+| OV INT4 | 512x512 | **12.60** | 2373 | **8605** | 3271 | OK, coerente |
+
+Tamanhos de IR (unet .bin): FP16 5803MB → INT8 2575MB → **INT4 1470MB**. Dir total: FP16 7771MB, INT8 3489MB, **INT4 2031MB**. Quant INT4 one-time = **96s** (NNCF, `bits=4 group_size=64 ratio=1.0`). Cache: `models/OpenVINO/<sha256>_int4`.
+
+### (a) VRAM total REAL do INT8 + headroom ("até onde o modelo iria")
+
+- **VRAM total REAL do caminho OV INT8 = ~9.6 GB @512** (pico device 9566/11876MB). Menos o baseline desktop ~1.3GB → **~8.2 GB líquido do caminho**. É ALTO porque o hybrid carrega a **pipeline OV INTEIRA** (2 text encoders + 2 VAEs + UNet) na GPU **enquanto** o torch TAMBÉM segura text encoders + VAE (dobra — ver STATE problema #2). É por isso que o FP16 morre e o headroom é apertado.
+- **Headroom / teto:** 512 deixa ~2.3GB livre; 768 só ~0.9GB; **1024x1024 (resolução nativa SDXL) é o TETO** — pico 11461/11876MB, só **415MB livre**. Acima de 1024 (1152/1280) faria OOM/DEVICE_LOST. Ou seja: o modelo vai **até 1024x1024** no INT8 hybrid num B580 12GB; 512→768→1024 todos rodam, 1024 é o limite.
+
+### (b) INT4: economia extra medida
+
+- **VRAM:** INT4@512 = **8605MB** vs INT8 9566MB → **economiza ~960MB reais** (~1GB), consistente com o delta de peso do UNet (2575−1470≈1105MB). Livre no pico sobe 2309→**3271MB**.
+- **Velocidade:** **12.60 it/s** vs INT8 11.98 → INT4 **empata / ligeiramente mais rápido** (não mais lento!). Sem penalidade de dequant visível neste Arc+OV: o caminho é **bound por bandwidth de peso**, então peso menor ajuda mais do que o dequant atrapalha.
+- **Qualidade:** imagem **coerente, sem degradação visível** @512 (gato nítido, sem corrupção/artefato). PNG em scratchpad; mesma composição/estilo do INT8.
+
+**Veredito (ADR-015):** OV **INT4 vale a pena como opção** em Arc 12GB — **empata ou supera** o INT8 em it/s, **economiza ~1GB de VRAM real**, mantém qualidade coerente. Custo: quant one-time de 96s + ~2GB de cache. Bom p/ quem precisa de headroom (res/batch maior, ou margem). INT4 NÃO é mais lento que INT8 aqui (a intuição "dequant = lento" não se aplica ao regime bandwidth-bound do B580).
+
 ## Sprint opt/audit-2026-07 — status de bench
 
 - **Caminho torch/XPU: MEDIDO (ver tabela topo).** Harness headless `tests/e2e/bench_txt2img.py` roda geração real em B580; SDXL@512x512/20 = 5.931 it/s (cold, prior session) / 3.904 (esta sessão, sob carga). Gate 2 (bench formal torch) RESOLVIDO.

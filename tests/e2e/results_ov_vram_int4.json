@@ -1,0 +1,40 @@
+{
+  "gpu": "Intel(R) Arc(TM) B580 Graphics (dGPU)",
+  "driver": "32.0.101.8860",
+  "checkpoint": "perfectdeliberate_v50A.safetensors",
+  "arch": "SDXL",
+  "scenario": "Euler a, cfg 7, seed 12345, batch 1, 20 steps",
+  "date": "2026-07-09",
+  "session": "2 (GPU idle/cool, no concurrent load; absolute it/s ~2x session 1 which ran under llama.cpp build)",
+  "branch": "opt/audit-sprint-2026-07",
+  "device_total_mb": 11875.6,
+  "desktop_baseline_used_mb": 1340.1,
+  "vram_method": {
+    "torch_peak": "GET /sdapi/v1/memory xpu.allocated.peak (torch.xpu.max_memory_allocated); ?reset=1 zeroes it. TORCH-ONLY (VAE + text encoders + latents); does NOT include OV UNet.",
+    "real_total_peak": "torch.xpu.mem_get_info() global device (total-free), sampled 20Hz from a separate process during generation. Captures torch + full OV pipeline + compiled kernels + desktop baseline.",
+    "wddm_counters": "USELESS on Arc: GPU Process/Adapter Memory Dedicated Usage shows ~8MB while 2.3GB is allocated (Level-Zero compute mem not tracked by WDDM)."
+  },
+  "ir_sizes_mb": {
+    "fp16_unet_bin": 5802.65, "int8_unet_bin": 2574.79, "int4_unet_bin": 1470.09,
+    "fp16_total": 7771.0, "int8_total": 3488.7, "int4_total": 2030.9
+  },
+  "int4_quant_seconds": 95.8,
+  "int4_quant_config": "OVWeightQuantizationConfig(bits=4, group_size=64, ratio=1.0)",
+  "results": {
+    "int8": {
+      "512x512": {"its": 11.982, "torch_peak_mb": 2372.8, "real_total_peak_mb": 9566.5, "free_at_peak_mb": 2309.2, "repeats": 5},
+      "768x768": {"its": 5.326, "torch_peak_mb": 2934.8, "real_total_peak_mb": 10953.2, "free_at_peak_mb": 922.5, "repeats": 3},
+      "1024x1024": {"its": 3.146, "torch_peak_mb": 3721.0, "real_total_peak_mb": 11461.1, "free_at_peak_mb": 414.6, "repeats": 2, "note": "CEILING: SDXL native res; >1024 would OOM/DEVICE_LOST"}
+    },
+    "int4": {
+      "512x512": {"its": 12.595, "torch_peak_mb": 2372.8, "real_total_peak_mb": 8604.9, "free_at_peak_mb": 3270.8, "repeats": 5, "quality": "coherent, no visible degradation (crisp cat, no artifacts)"}
+    }
+  },
+  "headroom": "INT8: 512 leaves ~2.3GB free, 768 ~0.9GB, 1024 only ~0.4GB (ceiling). INT4 @512 leaves ~3.3GB (~960MB more than INT8).",
+  "int4_vs_int8": {
+    "vram_saved_mb": 961.6,
+    "its_delta": "+0.6 it/s (12.60 vs 11.98) -- on par / marginally faster, NOT slower",
+    "quality": "coherent, no visible degradation at 512"
+  },
+  "verdict": "OV INT4 worth it as an option on 12GB Arc: on par or faster than INT8, ~1GB less real VRAM, quality coherent. No dequant slowdown (bandwidth-bound regime). Real total VRAM of INT8 path = ~9.6GB @512 (device peak), ~8.2GB net of desktop baseline; ceiling 1024x1024."
+}

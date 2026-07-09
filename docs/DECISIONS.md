@@ -75,6 +75,26 @@ Decisão / veredito (B580 12GB, SDXL@512x512/20, Euler a, cfg7, seed12345, mesmo
 
 Consequência: INT8 vira o modo OV recomendado em Arc 12GB (cabe + ~1.6-2x + zero perda de qualidade + metade da VRAM do UNet). FP16 fica pro caso all-OV ou GPU maior. Pendências: (a) contabilizar a alocação OV no memory_management p/ FP16 hybrid não dar device-loss (hoje o loader ainda constrói o UNet torch e sobrescreve com o OV — dobro de VRAM temporário, agrava; STATE #2); (b) SDXL time_ids em 512 usa [512,512,...] — SDXL foi treinado em 1024, imagem 512 sai coerente mas fora do sweet-spot.
 
+## ADR-015 — VRAM real medida + OV INT4: vale como opção (empata/supera INT8, ~1GB a menos)
+
+Contexto: ADR-014 provou INT8 mas deixou 2 buracos: (a) a VRAM TOTAL real do caminho OV nunca foi medida (`vram_pico=n/d`, `/sdapi/v1/memory` só reporta `cuda`); (b) INT4 nunca testado. Este sprint mediu ambos em B580 real (GPU ociosa/fria, baseline desktop ~1.3GB — sem build concorrente desta vez, por isso o absoluto de it/s desta sessão é ~2x o da ADR-014; it/s deriva com térmico/carga, a razão A/B same-session é o que vale).
+
+**(1) Instrumentação de VRAM — 2 fontes, porque nenhuma sozinha basta:**
+- `/sdapi/v1/memory` ganhou ramo `xpu` (`torch.xpu.max_memory_allocated`/`reset_peak_memory_stats`, `?reset=1` zera). Mas conta **só o alocador torch** (VAE + text encoders + latentes). **O UNet OV roda pelo runtime Level-Zero do OpenVINO, invisível ao alocador torch.**
+- Contadores WDDM do Windows (`GPU Process/Adapter Memory\Dedicated Usage`) são **inúteis no Arc**: mostram ~8MB com 2.3GB alocados (memória de compute Level-Zero não é rastreada por WDDM).
+- **Verdade do device:** `torch.xpu.mem_get_info()` (free/total globais do driver) amostrado 20Hz de um processo separado durante a geração → pega TUDO (torch + pipeline OV + kernels + baseline). Device total B580 = 11875.6 MB.
+
+**(2) VRAM total REAL do caminho OV INT8 = ~9.6 GB @512** (pico device 9566/11876MB; ~8.2GB líquido do baseline desktop). É ALTO porque o hybrid carrega a **pipeline OV inteira** (2 text enc + 2 VAE + UNet) na GPU **enquanto** o torch também segura text enc + VAE (dobra — STATE #2). Explica o device-loss do FP16 e o headroom apertado.
+
+**(3) Headroom / teto (INT8):** 512 deixa ~2.3GB livre; 768 ~0.9GB; **1024x1024 (nativo SDXL) é o TETO** — pico 11461/11876MB, só 415MB livre. >1024 faz OOM/DEVICE_LOST. O modelo vai **até 1024** no INT8 hybrid num 12GB.
+
+**(4) INT4 (`OVWeightQuantizationConfig(bits=4, group_size=64, ratio=1.0)`, IR separado `<hash>_int4`, quant one-time 96s, unet .bin 1470MB):**
+- VRAM@512 = 8605MB vs INT8 9566MB → **economiza ~960MB reais** (livre no pico 2309→3271MB).
+- it/s@512 = **12.60 vs INT8 11.98 → empata/ligeiramente MAIS RÁPIDO, não mais lento.** O caminho é bound por bandwidth de peso no B580, então peso menor ganha do custo de dequant. A intuição "INT4=lento por dequant" NÃO se aplica aqui.
+- Qualidade: imagem coerente, sem degradação visível @512 (gato nítido, sem artefato).
+
+Decisão / veredito: **OV INT4 vale a pena como OPÇÃO** em Arc 12GB — empata ou supera o INT8 em velocidade, corta ~1GB de VRAM real, mantém qualidade coerente. Não vira default (INT8 continua o recomendado geral por ser o mais validado e com quant mais "segura"), mas é o modo certo p/ quem precisa de headroom (res/batch maior, margem). Registrada opção `openvino_int4` (precede INT8 quando ambos ligados); `_quantization_config(bits)` e `_ensure_quantized_ir(...,bits)` generalizam INT8/INT4. Não quebra o caminho torch nem o INT8 (IRs distintos e cacheados; testes verdes incl. e2e OV real). Pendência herdada da ADR-014 (dobro de VRAM do hybrid) segue aberta.
+
 ## ADR-013 — Deletar deep_cache.py (supersede ADR-008)
 
 Contexto: `backend/xpu/deep_cache.py` estava desligado desde ADR-008 (cacheia blocos OUTER high-res — errado). Reimplementar DeepCache correto (blocos DEEP low-res + validação em hardware) é grande p/ este sprint. Decisão: deletar o módulo + teste ao invés de carregar código não-funcional; remover o hook `_xpu_deepcache` (sempre falso) do `sampling_function.py`. `get_high_resolution_blocks` fica em `architecture.py` como utilitário testado p/ uma futura reimplementação correta. Consequência: menos código morto; DeepCache sai do repo até reimplementação com seleção de bloco correta.
@@ -88,6 +108,7 @@ Contexto: `backend/xpu/deep_cache.py` estava desligado desde ADR-008 (cacheia bl
 | P-1 | Ponte Xe-Diffusion.cpp | Arc-Forge chamar `sd-cli` (stable-diffusion.cpp) via subprocess p/ modo low-VRAM GGUF vs manter tudo em torch | Xe-Diffusion.cpp hoje é clone vanilla sem código autoral; ponte daria GGUF/4GB sem custo de manutenção do fork |
 | P-2 | Destino do deep_cache.py | ~~Reimplementar vs deletar~~ | RESOLVIDO: deletado (ADR-013) |
 | P-3 | INT8 NNCF | Quantizar UNet no caminho OV | RESOLVIDO (ADR-014): rodou e2e em B580, 6.37 it/s (1.63x vs torch same-session), imagem coerente, sem perda de qualidade. INT8 é o modo OV recomendado em Arc 12GB (FP16 hybrid dá device-loss por VRAM). |
+| P-7 | INT4 NNCF | Quantizar UNet OV em 4-bit | RESOLVIDO (ADR-015): rodou e2e em B580, INT4@512 = 12.60 it/s (empata/supera INT8 11.98), VRAM real 8605MB (~960MB < INT8), qualidade coerente. Vale como OPÇÃO (`openvino_int4`); INT8 segue default recomendado. |
 | P-4 | /v1/images | Endpoint OpenAI-compatible sobre queue existente vs proxy externo | Gap (f); padronizar com resto da Arc Suite |
 | P-5 | Pinning de deps | `openvino`, `optimum-intel`, `torch` | PARCIAL: openvino/optimum-intel/nncf pinados; torch fica no install-pytorch-xpu.bat (wheel XPU, não PyPI) |
 | P-6 | vae_cache | Wirar no live-preview (único caso com hit real) vs remover | Off por default hoje, overhead puro se ligado |

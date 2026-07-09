@@ -4,7 +4,7 @@ Atualizado: 2026-07-09 (e2e OV) | branch: opt/audit-sprint-2026-07 | base: 57ef2
 
 ## Estado atual
 
-- Fork do stable-diffusion-webui-forge com camada Intel Arc (`backend/xpu/`). FUNCIONA: gera imagem em Arc B580 real (channels_last 1.73x medido; checkpoint local `perfectdeliberate_v50A` é **SDXL**, validado torch-XPU E OpenVINO INT8). Testes verdes: 122 passed, 1 skipped (+3 e2e deselected).
+- Fork do stable-diffusion-webui-forge com camada Intel Arc (`backend/xpu/`). FUNCIONA: gera imagem em Arc B580 real (channels_last 1.73x medido; checkpoint local `perfectdeliberate_v50A` é **SDXL**, validado torch-XPU E OpenVINO INT8/INT4). Testes verdes: 124 passed, 1 skipped (+2 e2e OV passam em hardware).
 - Stack: PyTorch XPU nativo (NÃO IPEX, torch 2.13.0.dev+xpu), Gradio 4.40 UI, FastAPI `/sdapi/v1/*`, diffusers/transformers, OpenVINO opcional via optimum-intel.
 - WIP do dono PRESERVADO: commit `7f2b6279` em `main` ("wip: user work-in-progress snapshot before optimization sprint") — 55 arquivos, sem alteração de conteúdo. Trabalho de otimização em branch `opt/audit-sprint-2026-07` (NÃO pushado).
 
@@ -29,9 +29,10 @@ Atualizado: 2026-07-09 (e2e OV) | branch: opt/audit-sprint-2026-07 | base: 57ef2
 
 ## Gates de qualidade — status
 
-- **Testes (gate 1): VERDE.** `pytest tests/ -q -m "not e2e"` → 122 passed, 1 skipped, 3 deselected (e2e), 0 fail. +2 unit tests OV (timestep escalar, unwrap ModelOutput) + teste e2e OV marcado. Rodado no venv com torch XPU.
-- **Bench (gate 2): VERDE.** Harness headless (`tests/e2e/bench_txt2img.py` + `tests/test_e2e_generation.py`, marker `e2e`). Rodado em B580 real: SDXL@512x512/20 = **5.931 it/s** cold (prior session) / 3.904 esta sessão sob carga. PENDENTE: SDXL 1024 tiled VAE e VRAM pico (rota XPU-aware).
+- **Testes (gate 1): VERDE.** `pytest tests/` → 124 passed, 1 skipped, 0 fail (e2e OV `test_e2e_openvino.py` = 2 passed rodando em XPU real). +2 unit tests OV INT4 (`get_cache_dir` int4, `_quantization_config` bits 4/8). Rodado no venv com torch XPU.
+- **Bench (gate 2): VERDE.** Harness headless (`tests/e2e/bench_txt2img.py` + `tests/test_e2e_generation.py`, marker `e2e`). Rodado em B580 real: SDXL@512x512/20 = **5.931 it/s** cold (prior session) / 3.904 sob carga. VRAM pico e SDXL 1024: **MEDIDOS** (ADR-015, ver abaixo).
 - **e2e OpenVINO: RESOLVIDO (ADR-014).** Rodou fim-a-fim em B580 real. Número real: **OV INT8 = 6.37 it/s** (same-session, warmup=2/repeats=5) vs **torch = 3.90 it/s** = **1.63x** (client) / 1.75x (sampling); cool-start chegou a 11.7 it/s (~2x). Imagem coerente, INT8 sem perda de qualidade visível. **OV FP16 hybrid dá `UR_RESULT_ERROR_DEVICE_LOST`** em 12GB (overcommit de VRAM: OV UNet 5.8GB + stack torch > 11.8GB). Consertados p/ rodar: `_export_ir` (safety-checker, OOM fp32, `load_in_8bit=False`), wrapper (timestep escalar [1], unwrap ModelOutput), opções `openvino_int8`/`_dataset` registradas. **DESCOBERTA: o checkpoint é SDXL, não SD1.5** (rótulo estava errado em todo o repo). Teste marcado `tests/test_e2e_openvino.py`.
+- **VRAM REAL + INT4: MEDIDOS (ADR-015).** Instrumentado `/sdapi/v1/memory` com ramo `xpu` (`torch.xpu.max_memory_allocated`, `?reset=1`) — mas isso é SÓ torch; o UNet OV (Level-Zero) é invisível ao alocador torch E aos contadores WDDM. Verdade do device via `torch.xpu.mem_get_info()` amostrado de fora. **VRAM total REAL do INT8@512 = ~9.6GB** (pico 9566/11876MB; ~8.2GB líquido de baseline). Alto porque o hybrid carrega a pipeline OV INTEIRA na GPU + torch segura VAE/text-enc (dobra, STATE #2). **Teto = 1024x1024** (nativo SDXL): 512 livre ~2.3GB, 768 ~0.9GB, 1024 só 0.4GB; >1024 = OOM. **OV INT4** (`bits=4 group_size=64 ratio=1.0`, IR `<hash>_int4`, quant 96s, unet 1470MB): **12.60 it/s** @512 (empata/supera INT8 11.98 — NÃO mais lento, é bound por bandwidth) + **VRAM 8605MB** (~960MB < INT8) + qualidade coerente. Opção `openvino_int4` (precede INT8). Dados: `tests/e2e/results_ov_vram_int4.json`.
 
 ## Problemas conhecidos (restantes)
 
@@ -44,7 +45,7 @@ Atualizado: 2026-07-09 (e2e OV) | branch: opt/audit-sprint-2026-07 | base: 57ef2
 
 1. FP16 hybrid em 12GB: contabilizar alocação OV no memory_management + liberar UNet torch órfão no loader, p/ FP16 caber e não dar device-loss (ADR-014, problema #2).
 2. Endpoint `/v1/images/generations` estilo OpenAI sobre a queue existente (gap f, P-4).
-3. VRAM pico XPU-aware (rota `/sdapi/v1/memory` reporta XPU) + SDXL 1024 tiled VAE no bench.
+3. ~~VRAM pico XPU-aware + SDXL 1024~~ FEITO (ADR-015). Restante: tiled VAE no path OV p/ passar de 1024 sem OOM.
 4. Decidir `vae_cache` (P-6): wirar no live-preview vs remover.
 5. Avaliar bump Pillow/protobuf/httpcore (CVEs) sem quebrar runtime.
 
@@ -56,6 +57,6 @@ Atualizado: 2026-07-09 (e2e OV) | branch: opt/audit-sprint-2026-07 | base: 57ef2
 
 ## Bloqueios
 
-- OV e2e RESOLVIDO (ADR-014). OV FP16 hybrid bloqueado por VRAM em 12GB (device-loss) — INT8 é o caminho que roda.
-- SDXL 1024 + VRAM pico ainda não medidos (rota de memória XPU-aware pendente).
+- OV e2e RESOLVIDO (ADR-014). OV FP16 hybrid bloqueado por VRAM em 12GB (device-loss) — INT8/INT4 são os caminhos que rodam.
+- SDXL 1024 + VRAM pico: MEDIDOS (ADR-015). Teto do hybrid é 1024x1024 (0.4GB livre); passar disso precisa de tiled VAE no OV ou liberar o UNet torch órfão.
 - Decisão pendente: ponte Xe-Diffusion.cpp p/ GGUF low-VRAM (P-1, DECISIONS.md).
