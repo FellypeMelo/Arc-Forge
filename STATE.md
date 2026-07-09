@@ -29,7 +29,7 @@ Atualizado: 2026-07-09 | branch: opt/audit-sprint-2026-07 | base: 57ef2145 (main
 ## Gates de qualidade — status
 
 - **Testes (gate 1): VERDE.** `pytest tests/ -q` → 120 passed, 1 skipped, 0 fail. Rodado no venv com torch XPU. Sem artefato MagicMock/.
-- **Bench (gate 2): PENDENTE.** Não há harness headless de geração no repo (só `benchmark_fp8_breakdown.py`, microbench de linear). Mudanças deste sprint NÃO tocam o hot path torch (OV é off por default; a edição em sampling_function só removeu um `hasattr` sempre-falso), então sem risco de regressão no caminho principal. Baseline formal de it/s exige o smoke manual em GPU (QUALITY.md gate 3).
+- **Bench (gate 2): VERDE p/ SD1.5.** Harness headless de geração AGORA existe (`tests/e2e/bench_txt2img.py` + teste `tests/test_e2e_generation.py`, marker `e2e`) — lacuna "sem harness headless" RESOLVIDA. Rodado em B580 real: SD1.5 512x512/20 = **5.931 it/s** (passa aceitação >=4 e target >=5), 512x512/30 = 7.051, 768x768/20 = 5.123. Tabela em `docs/BENCHMARKS.md`, dados brutos em `tests/e2e/results_b580.json`. PENDENTE: SDXL 1024 tiled VAE e VRAM pico (rota XPU-aware).
 - **e2e OpenVINO: PENDENTE.** Lógica host-side provada por unit tests; geração real via runtime OV em B580 (conversão IR de checkpoint + pipeline completo) não executada nesta sessão — é integração pesada/flaky headless. Precisa: ligar `openvino_enable`, gerar SD1.5, conferir imagem + medir it/s. Checkpoint SD1.5 disponível local (`perfectdeliberate_v50A`).
 
 ## Problemas conhecidos (restantes)
@@ -55,6 +55,6 @@ Atualizado: 2026-07-09 | branch: opt/audit-sprint-2026-07 | base: 57ef2145 (main
 
 ## Bloqueios
 
-- Bench formal e validação e2e OV exigem geração em hardware (B580 disponível; falta harness headless — hoje é smoke manual via webui).
+- Validação e2e OV exige geração em hardware (B580 disponível). Bench torch SD1.5 já feito via harness headless (`tests/e2e/bench_txt2img.py`); falta SDXL + VRAM pico XPU-aware.
 - SDXL/Flux OV não validados (sem checkpoint SDXL local; só SD1.5 `perfectdeliberate_v50A`).
 - Decisão pendente: ponte Xe-Diffusion.cpp p/ GGUF low-VRAM (P-1, DECISIONS.md).

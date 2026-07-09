@@ -1,0 +1,58 @@
+{
+  "gpu": "Intel(R) Arc(TM) B580 Graphics",
+  "driver": "32.0.101.8860",
+  "branch": "opt/audit-sprint-2026-07",
+  "torch": "2.13.0.dev20260530+xpu",
+  "checkpoint": "perfectdeliberate_v50A.safetensors (SD1.5)",
+  "sampler": "Euler a",
+  "cfg": 7.0,
+  "seed": 12345,
+  "batch": 1,
+  "warmup": 1,
+  "scenarios": [
+    {
+      "name": "512x512x20",
+      "width": 512,
+      "height": 512,
+      "steps": 20,
+      "sampler": "Euler a",
+      "its": 5.931,
+      "gen_time_s": 3.372,
+      "vram_peak_mb": null,
+      "repeats": 3,
+      "source": "client-wallclock",
+      "forge_stdout_its": 7.05,
+      "note": "PRIMARY/acceptance. Median client it/s 5.931 >= target 5.0. Per-run client: 5.93/6.29/5.90 it/s. warmup 99.98s (first-gen checkpoint+XPU kernel warmup, discarded)."
+    },
+    {
+      "name": "512x512x30",
+      "width": 512,
+      "height": 512,
+      "steps": 30,
+      "sampler": "Euler a",
+      "its": 7.051,
+      "gen_time_s": 4.255,
+      "vram_peak_mb": null,
+      "repeats": 3,
+      "source": "client-wallclock",
+      "forge_stdout_its": 7.62,
+      "note": "Step scaling. Per-run client: 7.05/6.99/7.11 it/s. Higher it/s than 20-step run: fixed per-gen overhead (VAE decode + base64) amortized over more sampling steps."
+    },
+    {
+      "name": "768x768x20",
+      "width": 768,
+      "height": 768,
+      "steps": 20,
+      "sampler": "Euler a",
+      "its": 5.123,
+      "gen_time_s": 3.904,
+      "vram_peak_mb": null,
+      "repeats": 3,
+      "source": "client-wallclock",
+      "forge_stdout_its": 7.35,
+      "note": "Resolution scaling. Per-run client: 5.15/5.08/5.12 it/s. warmup 6.23s (new latent shape). Still >= 5 it/s at 2.25x pixels."
+    }
+  ],
+  "vram_note": "vram_peak_mb null on all scenarios: stock /sdapi/v1/memory reports only under 'cuda' key gated on torch.cuda.is_available()=False (native torch-XPU). Server log: 'Torch not compiled with CUDA enabled, memory monitor disabled'. /sdapi/v1/memory returns {cuda:{error:'unavailable'}}. Cannot be captured cross-process by xpu_mem_probe; needs an XPU-aware memory route or in-server instrumentation.",
+  "forge_stdout_note": "forge_stdout_its is a whole-log median cross-check (parse_forge_its_from_log medians ALL tqdm it/s lines in api_server.log across all scenarios run so far), not a clean per-scenario value. Forge's pure-sampling stdout it/s runs ~7 it/s; client-wallclock is the authoritative per-scenario number (includes VAE decode + base64 response, so reads conservative)."
+}
