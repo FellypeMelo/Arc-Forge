@@ -27,6 +27,9 @@ scikit-image==0.21.0
 spandrel==0.3.4
 spandrel-extra-arches==0.1.1
 tomesd==0.1.3
+# torch is installed by install-pytorch-xpu.bat from the Intel XPU wheel index
+# (e.g. 2.13.0.dev+xpu); it is NOT a PyPI release, so it is intentionally left
+# unpinned here. Pin/upgrade it via that script, not this file.
 torch
 torchdiffeq==0.2.3
 torchsde==0.2.6
@@ -41,5 +44,6 @@ tqdm==4.66.1
 peft==0.13.2
 pydantic==2.8.2
 huggingface-hub==0.26.2
-openvino
-optimum-intel
+openvino==2026.2.1
+optimum-intel==2.0.0
+nncf==3.2.0  # INT8 UNet weight compression on the OpenVINO path (ADR-012)
