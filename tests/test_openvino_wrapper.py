@@ -41,6 +41,19 @@ class FakeOVUnet:
         return (torch.zeros_like(sample),)
 
 
+class FakeOVUnetModelOutput:
+    """optimum returns a ModelOutput (OrderedDict subclass) even with
+    return_dict=False, and its noise key is 'out_sample', not 'sample'."""
+
+    def __init__(self):
+        self.last = None
+
+    def __call__(self, **kwargs):
+        self.last = kwargs
+        from collections import OrderedDict
+        return OrderedDict(out_sample=torch.zeros_like(kwargs["sample"]))
+
+
 def _opts(**kw):
     base = dict(
         sdxl_crop_top=0,
@@ -136,6 +149,31 @@ def test_sdxl_missing_y_raises(patched_opts):
             context=torch.randn(1, 77, 2048),
             y=None,
         )
+
+
+def test_timestep_collapsed_to_single_element(patched_opts):
+    # The exported OV UNet has a scalar timestep port (shape [1]); Forge passes a
+    # per-batch timestep (shape [B]). The wrapper must collapse it to [1] or the OV
+    # GPU plugin rejects it ("model input (shape=[1]) and tensor (shape=[2])").
+    patched_opts()
+    fake = FakeOVUnet()
+    w = ov.OpenVINOUNetWrapper(fake, {}, is_sdxl=False)
+    x = torch.randn(2, 4, 64, 64)
+    w.forward(x, torch.tensor([7.0, 7.0]), context=torch.randn(2, 77, 768))
+    assert tuple(fake.last["timestep"].shape) == (1,)
+    assert float(fake.last["timestep"][0]) == 7.0
+
+
+def test_modeloutput_dict_result_unwrapped(patched_opts):
+    # optimum returns a dict-like ModelOutput keyed 'out_sample' (not 'sample'):
+    # the wrapper must unwrap the first value, not choke on the container.
+    patched_opts()
+    fake = FakeOVUnetModelOutput()
+    w = ov.OpenVINOUNetWrapper(fake, {}, is_sdxl=False)
+    x = torch.randn(2, 4, 64, 64)
+    out = w.forward(x, torch.tensor([1.0, 1.0]), context=torch.randn(2, 77, 768))
+    assert torch.is_tensor(out)
+    assert out.shape == x.shape
 
 
 def test_output_dtype_and_device_preserved(patched_opts):

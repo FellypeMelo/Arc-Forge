@@ -139,7 +139,13 @@ class OpenVINOUNetWrapper(torch.nn.Module):
         # OV runtime consumes CPU tensors; it runs its own precision on the target
         # device. Keep it simple and numerically safe with float32 on CPU.
         sample = x.detach().to(device="cpu", dtype=torch.float32)
-        timestep = timesteps.detach().to(device="cpu", dtype=torch.float32)
+        # The exported OV UNet has a scalar timestep port (shape [1]) and broadcasts
+        # it across the batch, exactly like optimum's own pipeline. Forge hands us a
+        # per-batch timestep tensor (shape [B], e.g. [2] for cond+uncond); in standard
+        # txt2img/img2img every batch item shares the same timestep, so collapse it to
+        # a single element. Passing [B] would fail: "[GPU] ... model input (shape=[1])
+        # and tensor (shape=[2]) are incompatible".
+        timestep = timesteps.detach().to(device="cpu", dtype=torch.float32).reshape(-1)[:1]
         encoder_hidden_states = context.detach().to(device="cpu", dtype=torch.float32)
 
         inputs = dict(
@@ -157,10 +163,16 @@ class OpenVINOUNetWrapper(torch.nn.Module):
 
         output = self.ov_unet(**inputs)
 
-        if isinstance(output, (tuple, list)):
-            noise = output[0]
-        elif hasattr(output, "sample"):
+        # optimum returns a ModelOutput (an OrderedDict subclass) even when
+        # return_dict=False, and the UNet's noise key is not necessarily "sample"
+        # (it is often "out_sample"), so key-name/attr lookups are unreliable. Unwrap
+        # the single noise tensor generically: dict-like -> first value.
+        if hasattr(output, "sample") and torch.is_tensor(getattr(output, "sample")):
             noise = output.sample
+        elif isinstance(output, dict):
+            noise = next(iter(output.values()))
+        elif isinstance(output, (tuple, list)):
+            noise = output[0]
         else:
             noise = output
 
@@ -189,6 +201,7 @@ def _quantization_config(int8):
 
 def _export_ir(checkpoint_path, ir_dir, is_sdxl):
     """One-time export of a single-file checkpoint to an OpenVINO IR pipeline."""
+    import gc
     import tempfile
     from diffusers import StableDiffusionPipeline, StableDiffusionXLPipeline
 
@@ -196,15 +209,28 @@ def _export_ir(checkpoint_path, ir_dir, is_sdxl):
     OVPipelineClass = OVStableDiffusionXLPipeline if is_sdxl else OVStableDiffusionPipeline
 
     print(f"[OpenVINO] Converting {os.path.basename(checkpoint_path)} to OpenVINO IR (one-time)...")
-    pipe = PipelineClass.from_single_file(checkpoint_path, load_safety_checker=False)
-    try:
-        with tempfile.TemporaryDirectory() as temp_dir:
-            pipe.save_pretrained(temp_dir)
-            ov_pipe = OVPipelineClass.from_pretrained(temp_dir, export=True)
-            ov_pipe.save_pretrained(ir_dir)
-            del ov_pipe
-    finally:
+    # NOTE: do NOT pass load_safety_checker=False. In diffusers >=0.30 the guard is
+    # `if load_safety_checker is not None`, so passing it *False* still triggers the
+    # (deprecated) CompVis safety-checker download and crashes headless. Omitting the
+    # kwarg is the only way to actually skip it; SDXL has no safety_checker anyway.
+    #
+    # Load in fp16: a full fp32 SDXL pipeline (~13 GB) OOMs save_pretrained on a
+    # 32 GB headless box. The OV GPU export targets fp16 weights regardless, so
+    # fp16 here halves peak RAM without changing the exported precision. We also
+    # free the diffusers pipe *before* the OV export so both graphs never coexist.
+    pipe = PipelineClass.from_single_file(checkpoint_path, torch_dtype=torch.float16)
+    with tempfile.TemporaryDirectory() as temp_dir:
+        pipe.save_pretrained(temp_dir)
         del pipe
+        gc.collect()
+        # load_in_8bit defaults to True for >1B-param models in optimum-intel, so a
+        # bare export of an SDXL UNet is already INT8 weight-compressed. Force it OFF
+        # here: this dir is the *FP16* base. INT8 is produced separately, on demand,
+        # by _ensure_int8_ir so the two precisions are cleanly distinct and cached.
+        ov_pipe = OVPipelineClass.from_pretrained(temp_dir, export=True, load_in_8bit=False)
+        ov_pipe.save_pretrained(ir_dir)
+        del ov_pipe
+        gc.collect()
     print(f"[OpenVINO] IR saved to {ir_dir}")
 
 

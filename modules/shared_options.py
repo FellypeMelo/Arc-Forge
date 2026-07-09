@@ -249,6 +249,8 @@ options_templates.update(options_section(('optimizations', "Optimizations", "sd"
     "fp8_storage": OptionInfo("Disable", "FP8 weight", gr.Radio, {"choices": ["Disable", "Enable for SDXL", "Enable"]}).info("Use FP8 to store Linear/Conv layers' weight. Require pytorch>=2.1.0."),
     "cache_fp16_weight": OptionInfo(False, "Cache FP16 weight for LoRA").info("Cache fp16 weight when enabling FP8, will increase the quality of LoRA. Use more system ram."),
     "openvino_enable": OptionInfo(False, "Enable OpenVINO Acceleration (Intel GPU/CPU)").info("Use OpenVINO for faster inference on Intel Hardware. Models will be converted and cached automatically."),
+    "openvino_int8": OptionInfo(False, "OpenVINO INT8 UNet weight compression (NNCF)").info("Weight-only INT8 quantization of the OpenVINO UNet (halves UNet weight memory). Requires 'Enable OpenVINO Acceleration'. Produces a separate cached IR; first use runs a one-time quantization."),
+    "openvino_int8_dataset": OptionInfo("", "OpenVINO INT8 calibration dataset").info("Optional dataset name (e.g. conceptual_captions) for hybrid INT8 quantization. Needs network access. Leave empty for offline weight-only INT8."),
 }))
 
 options_templates.update(options_section(('compatibility', "Compatibility", "sd"), {

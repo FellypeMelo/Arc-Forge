@@ -50,8 +50,27 @@ Medido em hardware REAL (B580) via harness headless `tests/e2e/bench_txt2img.py`
 
 - Arc B580, SD1.5 512x512/20 steps: geração warm 6.84s -> 3.95s com channels_last (1.73x), medido em hardware real (ver comentário em `backend/xpu/config.py`). Formalizar na tabela acima na próxima sessão de bench.
 
+## OpenVINO — RESOLVIDO e2e em B580 (2026-07-09)
+
+> **Correção de arquitetura:** `perfectdeliberate_v50A` é **SDXL**, não SD1.5 (header safetensors: `conditioner.embedders.1` + `label_emb`, sem `cond_stage_model`). Todas as linhas "SD1.5" acima/abaixo são na verdade **SDXL@512**. Mesmo checkpoint/settings do baseline → comparação válida, só o rótulo estava errado.
+
+Rodado fim-a-fim em B580 real via o mesmo harness (`tests/e2e/bench_txt2img.py`), caminho OV hybrid (text-enc + VAE em torch/XPU, UNet em OpenVINO GPU). Conversão IR one-time: FP16 export 206s (unet .bin 5.8GB), INT8 quant 139s (unet .bin 2.57GB). Cache em `models/OpenVINO/<sha256>{,_int8}`. Dados brutos: `tests/e2e/results_ov_b580.json`.
+
+**Nota de medição honesta:** o sistema estava sob carga/térmico variável (build llama.cpp SYCL concorrente), então o absoluto de it/s DERIVA (o próprio torch caiu de 5.93 cold p/ 3.90 nesta sessão). A comparação justa é **same-session A/B** (torch e OV medidos fresh, back-to-back, mesmo harness warmup=2/repeats=5).
+
+| gpu | modelo | precisão UNet | resolução | steps | it/s (client) | it/s (sampling) | speedup vs torch | resultado | data | commit |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Arc B580 | perfectdeliberate (SDXL) | torch-XPU FP8/FP16 | 512x512 | 20 | 3.904 | 4.305 | 1.00x (ref same-session) | OK | 2026-07-09 | (este) |
+| Arc B580 | perfectdeliberate (SDXL) | **OV INT8** (NNCF) | 512x512 | 20 | **6.374** | 7.52 | **1.63x** / 1.75x sampling | **OK, coerente** | 2026-07-09 | (este) |
+| Arc B580 | perfectdeliberate (SDXL) | OV FP16 | 512x512 | 20 | — | — | — | **DEVICE_LOST** (VRAM overcommit) | 2026-07-09 | (este) |
+| Arc B580 | perfectdeliberate (SDXL) | OV INT8 (cool-start) | 512x512 | 20 | 11.72 | 14.71 | ~2x (transiente) | OK | 2026-07-09 | (este) |
+
+Referência (NÃO é o caminho Forge — all-OV com static shapes, teto): OV FP16 15.05 it/s, OV INT8 13.76 it/s (ambos coerentes). Prova que o UNet OV FP16 em si é são; o device-loss do FP16 hybrid é coexistência de VRAM (OV 5.8GB + stack torch > 11.8GB do B580), não bug do UNet.
+
+**Veredito:** OV **INT8** vale a pena p/ SDXL@512 em Arc 12GB — ~1.6-2x sobre torch-XPU, cabe na VRAM, sem perda de qualidade visível, metade da VRAM do UNet. OV **FP16** não é viável no hybrid em 12GB (device-loss). Detalhe + fixes em ADR-014.
+
 ## Sprint opt/audit-2026-07 — status de bench
 
-- **Caminho torch/XPU: MEDIDO (ver tabela acima).** Harness headless `tests/e2e/bench_txt2img.py` roda geração real em B580; primário SD1.5 512x512/20 = 5.931 it/s, passa aceitação (>=4) e target (>=5). Gate 2 (bench formal torch) RESOLVIDO para SD1.5. O baseline informal (5.06 it/s só channels_last) foi superado com FP8 UNet ligado.
-- **Bench formal SD1.5: FEITO.** Harness headless existe e coleta no pytest (`tests/test_e2e_generation.py`, marker `e2e`). PENDENTE ainda: SDXL 1024 tiled VAE e VRAM pico (rota XPU-aware, ver nota VRAM).
-- **OpenVINO / INT8 PENDENTE:** speedup do UNet OV (FP16 e INT8) vs torch NÃO medido — precisa conversão IR + geração e2e em B580. Não estimar sem medir (regra: só número medido entra na tabela). Hardware disponível (B580 detectado), checkpoint SD1.5 local (`perfectdeliberate_v50A`).
+- **Caminho torch/XPU: MEDIDO (ver tabela topo).** Harness headless `tests/e2e/bench_txt2img.py` roda geração real em B580; SDXL@512x512/20 = 5.931 it/s (cold, prior session) / 3.904 (esta sessão, sob carga). Gate 2 (bench formal torch) RESOLVIDO.
+- **Bench formal: FEITO.** Harness headless coleta no pytest (`tests/test_e2e_generation.py`, marker `e2e`). PENDENTE: SDXL 1024 tiled VAE e VRAM pico (rota XPU-aware, ver nota VRAM).
+- **OpenVINO / INT8: RESOLVIDO (ver seção acima + ADR-014).** OV INT8 hybrid rodou e2e em B580: 6.37 it/s (1.63x vs torch same-session), imagem coerente, sem perda de qualidade. OV FP16 hybrid dá device-loss (VRAM). Teste marcado `tests/test_e2e_openvino.py` (skip sem GPU/OV/IR).

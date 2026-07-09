@@ -1,0 +1,43 @@
+{
+  "gpu": "Intel(R) Arc(TM) B580 Graphics (dGPU)",
+  "driver": "32.0.101.8860",
+  "checkpoint": "perfectdeliberate_v50A.safetensors",
+  "arch_actual": "SDXL (mislabeled 'SD1.5' in earlier docs; header has conditioner.embedders.1 + label_emb, no cond_stage_model)",
+  "scenario": "512x512 / 20 steps, Euler a, cfg 7, seed 12345, batch 1",
+  "date": "2026-07-09",
+  "commit_baseline": "70d4d785",
+  "note": "System under variable thermal/load (concurrent llama.cpp SYCL build) -> absolute it/s drifts; same-session A/B is the fair comparison. client-wallclock is authoritative; forge_stdout_its is a whole-log median (noisy).",
+  "ov_cache_dir": "models/OpenVINO/8dafab1c59477586f450c6845145ce0ab1c13797a57dcd9b143b6cfbbb471f9f{,_int8}",
+  "ir_sizes_mb": {"fp16_total": 7771.0, "fp16_unet_bin": 5802.65, "int8_total": 3488.7, "int8_unet_bin": 2574.79},
+  "conversion_seconds": {"fp16_export": 206.3, "int8_quant_from_fp16": 139.4},
+  "runs": {
+    "same_session_fresh": {
+      "harness": "warmup=2, repeats=5, client-wallclock median",
+      "torch_xpu": {"its": 3.904, "gen_time_s": 5.123, "forge_stdout_its": 4.305,
+                    "raw_its": [3.90, 3.73, 3.81, 4.10, 3.99]},
+      "ov_int8_hybrid": {"its": 6.374, "gen_time_s": 3.138, "forge_stdout_its": 7.52,
+                         "raw_its": [6.01, 6.06, 6.43, 6.37, 7.63]},
+      "speedup_int8_vs_torch_client": 1.633,
+      "speedup_int8_vs_torch_sampling": 1.747
+    },
+    "ov_int8_cool_start": {
+      "harness": "warmup=1, repeats=3",
+      "its": 11.72, "gen_time_s": 1.706, "forge_stdout_its": 14.71,
+      "raw_its": [7.10, 11.72, 11.96],
+      "note": "GPU cool -> higher transient; not sustained"
+    },
+    "ov_fp16_hybrid": {
+      "result": "DEVICE_LOST",
+      "error": "UR_RESULT_ERROR_DEVICE_LOST at sampling step 2",
+      "cause": "VRAM overcommit: OV UNet 5.8GB + torch text-enc/stack > 11.8GB B580; Arc-Forge free-GPU calc is blind to OV allocation",
+      "completed_steps_before_crash": 1
+    },
+    "standalone_all_ov_static_shapes_reference": {
+      "note": "OV text-enc + OV UNet + OV VAE, static-reshaped; NOT the Forge hybrid path; upper-bound reference",
+      "fp16": {"its": 15.05, "gen_time_s": 1.329, "px_mean": 136.0, "px_std": 85.7, "coherent": true},
+      "int8": {"its": 13.76, "gen_time_s": 1.454, "px_mean": 146.8, "px_std": 85.4, "coherent": true}
+    }
+  },
+  "quality": "All coherent (cat photo). INT8 shows no visible degradation vs FP16 (same seed -> similar composition). Standalone FP16/INT8 and Forge-hybrid INT8 images all crisp.",
+  "verdict": "OV INT8 worth it for SDXL@512 on 12GB Arc: ~1.6-2x faster than torch-XPU, VRAM-safe, no quality loss. OV FP16 not viable in the hybrid path on 12GB (device loss)."
+}
