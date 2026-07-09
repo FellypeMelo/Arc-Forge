@@ -17,7 +17,12 @@ extension_paths: dict[str, Extension] = {}
 loaded_extensions: dict[str, Exception] = {}
 
 
-os.makedirs(extensions_dir, exist_ok=True)
+# Guard: only touch the filesystem for a real path. During unit tests a prior
+# module may leave a MagicMock in sys.modules["modules.paths_internal"], making
+# extensions_dir a mock; without this guard importing this module would create a
+# stray MagicMock/ directory on disk. No-op change in production (path is a str).
+if isinstance(extensions_dir, str):
+    os.makedirs(extensions_dir, exist_ok=True)
 
 
 def active():

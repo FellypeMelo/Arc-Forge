@@ -1,6 +1,9 @@
 huggingface_space_mirror/
 random_test.py
 __pycache__
+# Stray artifact if a test leaks a MagicMock into a filesystem path (guarded
+# against in modules/extensions.py + tests/conftest.py, ignored as a backstop).
+/MagicMock/
 *.ckpt
 *.safetensors
 *.pth
