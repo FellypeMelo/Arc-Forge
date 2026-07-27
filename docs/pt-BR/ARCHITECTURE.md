@@ -1,6 +1,8 @@
+[🇬🇧 English](../en/ARCHITECTURE.md) | 🇧🇷 Português
+
 # ARCHITECTURE — Arc-Forge
 
-Fork do stable-diffusion-webui-forge (lllyasviel) com camada XPU própria p/ Intel Arc. Alvo: PyTorch XPU nativo (wheels oficiais). **Não usa IPEX** (decisão — ver DECISIONS.md ADR-002).
+Fork do stable-diffusion-webui-forge (lllyasviel) com camada XPU própria p/ Intel Arc. Alvo: PyTorch XPU nativo (wheels oficiais). **Não usa IPEX** (decisão — ver [DECISIONS.md](DECISIONS.md), ADR-002).
 
 ## Camadas
 

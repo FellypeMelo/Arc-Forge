@@ -1,6 +1,8 @@
+[🇬🇧 English](../en/API.md) | 🇧🇷 Português
+
 # API — Arc-Forge
 
-Interface atual: UI Gradio + API REST A1111-style. **Não existe** endpoint OpenAI-compatible (`/v1/images/generations`) — é gap planejado (ver STATE.md).
+Interface atual: UI Gradio + API REST A1111-style. **Não existe** endpoint OpenAI-compatible (`/v1/images/generations`) — é gap planejado (ver [STATE.md](../../STATE.md)).
 
 ## Como sobe
 
@@ -56,4 +58,4 @@ curl -s http://127.0.0.1:7860/sdapi/v1/txt2img \
 
 ## Futuro planejado (não implementado)
 
-- `POST /v1/images/generations` estilo OpenAI (`prompt`, `n`, `size`, `response_format: b64_json`) → adapter fino sobre `text2imgapi`. Ver STATE.md backlog.
+- `POST /v1/images/generations` estilo OpenAI (`prompt`, `n`, `size`, `response_format: b64_json`) → adapter fino sobre `text2imgapi`. Ver backlog em [STATE.md](../../STATE.md).

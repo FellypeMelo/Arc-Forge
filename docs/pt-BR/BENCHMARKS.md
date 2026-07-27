@@ -1,3 +1,5 @@
+[🇬🇧 English](../en/BENCHMARKS.md) | 🇧🇷 Português
+
 # BENCHMARKS
 
 Registro de performance. Preencher a cada mudança relevante de backend/xpu, attention, memória ou OpenVINO.
@@ -7,7 +9,7 @@ Registro de performance. Preencher a cada mudança relevante de backend/xpu, att
 - Sempre 2 runs: warm-up + medida. Reportar a medida.
 - Mesma seed, mesmo prompt, mesmo sampler entre comparações.
 - VRAM pico via `torch.xpu.max_memory_allocated()` (reset antes do run).
-- Regressão >5% em it/s ou VRAM pico bloqueia merge (ver QUALITY.md).
+- Regressão >5% em it/s ou VRAM pico bloqueia merge (ver [QUALITY.md](../../QUALITY.md)).
 
 ## Schema
 

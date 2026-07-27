@@ -1,0 +1,119 @@
+name: Bug report
+description: Report something that doesn't work as expected in Arc-Forge.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for filing a bug. This fork has no CI and no automated crash reporting, so the details below are the main way to reproduce and fix an issue — please fill in as much as you can.
+
+        Security vulnerabilities should **not** be filed here — see [SECURITY.md](../../SECURITY.md).
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I searched existing issues and this hasn't been reported already.
+          required: true
+        - label: I read [STATE.md](../../STATE.md) and this isn't already a documented known issue (e.g. OpenVINO, `deep_cache`).
+          required: true
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: A clear description of the bug. Include the exact error message or traceback if there is one.
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect to happen?
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Prompt, sampler, resolution, steps, extensions/LoRAs active, and command-line args used, if relevant.
+      placeholder: |
+        1. Launch with COMMANDLINE_ARGS=...
+        2. txt2img with prompt "..." at 1024x1024, 20 steps
+        3. ...
+    validations:
+      required: true
+
+  - type: dropdown
+    id: gpu-model
+    attributes:
+      label: GPU model
+      description: If Intel Arc, pick the closest model. Only the B580 has been validated on real hardware by this project so far — see the "Supported GPUs" table in README.md.
+      options:
+        - Intel Arc B580
+        - Intel Arc B570
+        - Intel Arc A770
+        - Intel Arc A750
+        - Intel Arc A580
+        - Intel Arc A380
+        - Intel Arc A310
+        - Other Intel Arc (specify below)
+        - NVIDIA (CUDA)
+        - Other / not applicable
+    validations:
+      required: true
+
+  - type: input
+    id: gpu-model-other
+    attributes:
+      label: If "Other", exact GPU model
+      placeholder: e.g. Arc Pro B60, or NVIDIA RTX 4060
+
+  - type: input
+    id: driver-version
+    attributes:
+      label: GPU driver version
+      description: On Windows, from Intel Graphics Software; on Linux, `xpu-smi discovery` or your distro's driver package version.
+      placeholder: e.g. 32.0.101.xxxx
+
+  - type: dropdown
+    id: vram-mode
+    attributes:
+      label: VRAM mode / flags active
+      description: Whether tiled VAE or a low-VRAM flag was active when this happened.
+      options:
+        - Default (no --always-low-vram / --always-no-vram)
+        - --always-low-vram
+        - --always-no-vram --vae-in-cpu
+        - Never OOM Integrated tiled VAE manually enabled
+        - Not sure
+
+  - type: dropdown
+    id: inference-path
+    attributes:
+      label: Inference path
+      options:
+        - PyTorch XPU (default)
+        - OpenVINO (openvino_enable) — note this is documented as broken end-to-end, see README.md
+        - CUDA / NVIDIA
+        - Not sure
+
+  - type: input
+    id: python-version
+    attributes:
+      label: Python version
+      placeholder: e.g. 3.10.6
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant log output / traceback
+      description: Paste the console output around the failure. This will be rendered as a code block automatically.
+      render: shell
+
+  - type: textarea
+    id: additional
+    attributes:
+      label: Anything else?

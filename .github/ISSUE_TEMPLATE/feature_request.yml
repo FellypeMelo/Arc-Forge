@@ -1,0 +1,58 @@
+name: Feature request
+description: Suggest an idea or improvement for Arc-Forge.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Before filing, please check [STATE.md](../../STATE.md) and [docs/en/DECISIONS.md](../../docs/en/DECISIONS.md) — the backlog and the "Pending decisions" section may already cover what you have in mind, and the ADRs may explain why something isn't done a particular way already.
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I searched existing issues and this hasn't been requested already.
+          required: true
+        - label: I checked STATE.md's backlog and docs/en/DECISIONS.md's pending decisions for overlap.
+          required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem does this solve?
+      description: Describe the use case or limitation you're running into, not just the feature itself.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: What you'd like to see happen. If you have an idea of which layer this touches (UI, `/sdapi/v1/*` API, `backend/xpu/`, an extension), say so.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Intel Arc / XPU backend (backend/xpu/)
+        - OpenVINO path
+        - REST API (/sdapi/v1/*)
+        - Gradio UI
+        - Extensions (extensions-builtin/)
+        - Documentation
+        - Testing / CI
+        - Other / not sure
+
+  - type: textarea
+    id: additional
+    attributes:
+      label: Anything else?
