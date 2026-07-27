@@ -1,3 +1,5 @@
+[🇬🇧 English](../en/DECISIONS.md) | 🇧🇷 Português
+
 # DECISIONS — Arc-Forge (ADRs)
 
 ADRs retroativos: decisões já visíveis no código. Formato curto: contexto → decisão → consequência.
@@ -36,7 +38,7 @@ Contexto: implementação atual cacheia blocos OUTER high-res — economiza quas
 
 ## ADR-009 — OpenVINO como caminho opcional, off por default
 
-Contexto: OV pode acelerar em Intel, mas integração com pipeline Forge (LoRA/CN/patches) é invasiva. Decisão: flag `openvino_enable` (default off); wrappers substituem unet/vae/text_encoder no loader; IR cacheado por sha256 em `models/OpenVINO/`. Consequência: caminho experimental isolado; LoRA/ControlNet não funcionam nele; falta cache de blob compilado (CACHE_DIR). Estado 2026-07: implementação quebrada fim-a-fim (text encoder wrapper sem `.transformer` → AttributeError no engine; SDXL time_ids errado) — ver STATE.md problemas 1-2. Arquitetura aceita; conserto pendente.
+Contexto: OV pode acelerar em Intel, mas integração com pipeline Forge (LoRA/CN/patches) é invasiva. Decisão: flag `openvino_enable` (default off); wrappers substituem unet/vae/text_encoder no loader; IR cacheado por sha256 em `models/OpenVINO/`. Consequência: caminho experimental isolado; LoRA/ControlNet não funcionam nele; falta cache de blob compilado (CACHE_DIR). Estado 2026-07: implementação quebrada fim-a-fim (text encoder wrapper sem `.transformer` → AttributeError no engine; SDXL time_ids errado) — ver [STATE.md](../../STATE.md), problemas 1-2. Arquitetura aceita; conserto pendente.
 
 ## ADR-011 — ToMe vendorizado
 

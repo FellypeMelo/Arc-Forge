@@ -35,7 +35,7 @@ Atualizado: 2026-07-09 | commit base: 57ef2145 (main)
 3. NNCF INT8 no UNet do caminho OV (gap c).
 4. Endpoint `/v1/images/generations` estilo OpenAI sobre a queue existente (gap f).
 5. Decidir deep_cache: reimplementar com blocos deep low-res ou deletar (+ testes).
-6. Bench formal baseline em docs/BENCHMARKS.md (B580, SD1.5 + SDXL).
+6. Bench formal baseline em docs/pt-BR/BENCHMARKS.md (e docs/en/BENCHMARKS.md) (B580, SD1.5 + SDXL).
 7. Pinar openvino/optimum-intel/torch; avaliar bump Pillow.
 
 ## Próximas 3 tarefas
