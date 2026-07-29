@@ -65,7 +65,17 @@ def on_ui_settings():
             "Use channels_last (NHWC) Memory Format",
             gr.Checkbox,
             section=section
-        ).info("Validated on real Arc B580 hardware: 1.73x faster warm generation (SD1.5), correct output. Not yet validated on SDXL/Flux -- disable if you see a regression on those.")
+        ).info("Validated on real Arc B580 hardware: 1.73x faster warm generation (SD1.5), correct output. Auto-applies only to the validated SD1.x/SD2.x UNet architecture; SDXL/SD3/Flux/Chroma/unknown architectures are automatically skipped (logged, not silent) unless you enable 'Force channels_last on all architectures' below.")
+    )
+
+    shared.opts.add_option(
+        "arc_channels_last_force_all_architectures",
+        shared.OptionInfo(
+            False,
+            "Force channels_last on all architectures (SDXL/SD3/Flux/unknown)",
+            gr.Checkbox,
+            section=section
+        ).info("Overrides the SD1/SD2-only allowlist above and applies channels_last to every architecture, including SDXL/SD3/Flux/Chroma, even though it has not been hardware-validated there. Off by default -- only enable if you've confirmed it doesn't regress on your model/hardware.")
     )
 
     shared.opts.add_option(
@@ -124,7 +134,12 @@ try:
         channels_last = getattr(shared.opts, "arc_channels_last", True)
         config.set_channels_last_enabled(channels_last)
         if channels_last:
-            print("[Arc-Forge] channels_last memory format enabled (experimental).")
+            print("[Arc-Forge] channels_last memory format enabled (experimental; SD1/SD2 architectures only unless forced).")
+
+        channels_last_force_all = getattr(shared.opts, "arc_channels_last_force_all_architectures", False)
+        config.set_channels_last_force_all_architectures(channels_last_force_all)
+        if channels_last_force_all:
+            print("[Arc-Forge] channels_last forced on ALL architectures (SDXL/SD3/Flux/unknown included) by user setting.")
 
     script_callbacks.on_app_started(on_app_started)
 

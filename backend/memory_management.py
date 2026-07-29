@@ -895,17 +895,47 @@ def load_models_gpu(models, memory_required=0, hard_memory_preservation=0):
         loaded_model.model_load(model_gpu_memory_when_using_cpu_swap)
 
         # Arc-Forge: opt-in channels_last (NHWC) memory format for conv-heavy
-        # UNet weights -- see backend.xpu.config.is_channels_last_enabled().
+        # weights -- see backend.xpu.config.is_channels_last_enabled().
         # Only reformats 4D (conv) weights; Linear/attention weights are
         # untouched by memory_format and pass through unaffected.
+        #
+        # Architecture gate: only the main diffusion model (UnetPatcher) is
+        # subject to the SD1/SD2-only allowlist below -- it's the one whose
+        # UNet/DiT structure actually differs across architectures and where
+        # "not yet validated on SDXL/Flux" applies. CLIP/VAE patchers are
+        # plain ModelPatcher (not UnetPatcher) and keep the old unconditional
+        # behavior, since they were never the subject of that validation gap.
         if is_intel_xpu() and hasattr(loaded_model.model, 'model'):
-            from backend.xpu.config import is_channels_last_enabled
+            from backend.xpu.config import (
+                is_channels_last_enabled,
+                is_channels_last_force_all_architectures,
+                should_apply_channels_last,
+            )
+            from backend.patcher.unet import UnetPatcher
+
             if is_channels_last_enabled():
-                try:
-                    loaded_model.model.model.to(memory_format=torch.channels_last)
-                    print(f"[Arc-Forge] Applied channels_last memory format to {loaded_model.model.model.__class__.__name__}")
-                except Exception as e:
-                    print(f"[Arc-Forge] Failed to apply channels_last: {e}")
+                target_module = loaded_model.model.model
+                is_main_diffusion_model = isinstance(loaded_model.model, UnetPatcher)
+
+                if is_main_diffusion_model:
+                    model_config = getattr(target_module, 'config', None)
+                    apply_channels_last = should_apply_channels_last(
+                        model_config,
+                        force_all_architectures=is_channels_last_force_all_architectures(),
+                    )
+                else:
+                    model_config = None
+                    apply_channels_last = True
+
+                if apply_channels_last:
+                    try:
+                        target_module.to(memory_format=torch.channels_last)
+                        print(f"[Arc-Forge] Applied channels_last memory format to {target_module.__class__.__name__}")
+                    except Exception as e:
+                        print(f"[Arc-Forge] Failed to apply channels_last: {e}")
+                else:
+                    arch_name = type(model_config).__name__ if model_config is not None else "unknown"
+                    print(f"[Arc-Forge] Skipping channels_last for {target_module.__class__.__name__}: architecture '{arch_name}' not yet validated on Arc (only SD1/SD2 are). Enable 'arc_channels_last_force_all_architectures' in Settings to override.")
 
         current_loaded_models.insert(0, loaded_model)
 

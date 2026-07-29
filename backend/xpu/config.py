@@ -230,6 +230,71 @@ def is_channels_last_enabled() -> bool:
     return _CHANNELS_LAST_ENABLED
 
 
+# Opt-in override: apply channels_last to the main diffusion model regardless
+# of architecture, including SDXL/SD3/Flux/Chroma/unknown guesses that have
+# NOT been hardware-validated (only SD1.x/SD2.x have, see comment above).
+# Off by default -- users who want to gamble on a speedup for those
+# architectures (or who have validated it themselves) can flip this on.
+_CHANNELS_LAST_FORCE_ALL_ARCHITECTURES = False
+
+def set_channels_last_force_all_architectures(enabled: bool):
+    """Set from the UI layer (scripts/arc_settings.py)."""
+    global _CHANNELS_LAST_FORCE_ALL_ARCHITECTURES
+    _CHANNELS_LAST_FORCE_ALL_ARCHITECTURES = enabled
+
+def is_channels_last_force_all_architectures() -> bool:
+    return _CHANNELS_LAST_FORCE_ALL_ARCHITECTURES
+
+
+# Class names (from huggingface_guess.model_list, as stashed onto KModel.config /
+# UnetPatcher's underlying module at diffusion-engine construction time) whose
+# UNet architecture channels_last has actually been benchmarked on real Arc
+# hardware. SD15 and SD20 cover the classic convolutional UNet2DConditionModel
+# family -- SD21UnclipL/H, SD_X4Upscaler, SD15_instructpix2pix all subclass one
+# of these two, so an MRO-based check picks them up too. SDXL, SD3, Flux,
+# Chroma, Z-Image (and anything else, including future/unrecognized guesses)
+# use a different UNet or a DiT/transformer architecture entirely and are
+# deliberately NOT in this allowlist -- see is_validated_channels_last_guess().
+_CHANNELS_LAST_VALIDATED_GUESS_NAMES = {"SD15", "SD20"}
+
+
+def is_validated_channels_last_guess(model_config) -> bool:
+    """
+    Decide whether `model_config` -- the huggingface_guess "estimated_config"
+    instance (or equivalent) describing a loaded diffusion model's
+    architecture -- belongs to a family that channels_last has been
+    empirically validated on (SD1.x / SD2.x).
+
+    Pure and side-effect-free: it only inspects `type(model_config).__mro__`,
+    so it can be unit tested with any plain object/class -- no torch, no XPU
+    device, no real model graph required. Unknown or missing config (e.g.
+    `None`) is treated as "not validated" -- the safe default is to skip, not
+    to assume.
+    """
+    if model_config is None:
+        return False
+
+    mro_names = {cls.__name__ for cls in type(model_config).__mro__}
+    return not mro_names.isdisjoint(_CHANNELS_LAST_VALIDATED_GUESS_NAMES)
+
+
+def should_apply_channels_last(model_config, *, force_all_architectures: bool = False) -> bool:
+    """
+    Decide whether the main diffusion model's weights should be reformatted
+    to channels_last, given its architecture guess and the user's
+    force-all-architectures override.
+
+    Does NOT consult the global `is_channels_last_enabled()` master switch --
+    callers are expected to check that separately (it gates the feature
+    entirely; this function only gates it by architecture). Kept as a pure
+    function of its arguments so the decision logic is unit-testable without
+    touching global state.
+    """
+    if force_all_architectures:
+        return True
+    return is_validated_channels_last_guess(model_config)
+
+
 def get_optimal_dtype() -> "torch.dtype":
     """
     Get the optimal data type for Intel Arc GPUs.
