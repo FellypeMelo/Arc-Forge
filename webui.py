@@ -103,6 +103,15 @@ def webui_worker():
 
         gradio_auth_creds = list(initialize_util.get_gradio_auth_creds()) or None
 
+        if cmd_opts.webui_is_non_local and not gradio_auth_creds:
+            print(
+                "WARNING: You are running the WebUI with --listen, --share, --server-name, "
+                "or --ngrok, which makes it reachable over the network (or the public internet, "
+                "with --share), but no --gradio-auth/--gradio-auth-path is set. The UI is "
+                "completely unauthenticated. Set --gradio-auth or --gradio-auth-path to require "
+                "a login."
+            )
+
         auto_launch_browser = False
         if os.getenv('SD_WEBUI_RESTARTING') != '1':
             if shared.opts.auto_launch_browser == "Remote" or cmd_opts.autolaunch:

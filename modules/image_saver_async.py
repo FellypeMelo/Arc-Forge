@@ -39,6 +39,13 @@ def _saver_worker(save_queue, pending_count):
 
             fullfn_without_extension, extension = os.path.splitext(path)
             replace_action = params.get('replace_action', 'Replace')
+            # Side files (4chan JPG, .txt) are written at their own derived
+            # paths and never went through the main file's collision
+            # reservation, so they need the real user setting -- not the
+            # (possibly forced-"Replace") value used for the main file --
+            # to get their own collision check. Falls back to replace_action
+            # for callers that don't distinguish the two (e.g. older params).
+            side_files_replace_action = params.get('side_files_replace_action', replace_action)
             existing_pnginfo = params.get('existing_pnginfo')
             pnginfo_section_name = params.get('pnginfo_section_name', 'parameters')
 
@@ -55,7 +62,7 @@ def _saver_worker(save_queue, pending_count):
                 img_downscale_threshold=params.get('img_downscale_threshold', 0),
                 existing_pnginfo=existing_pnginfo,
                 pnginfo_section_name=pnginfo_section_name,
-                replace_action=replace_action,
+                replace_action=side_files_replace_action,
             )
         except Exception as e:
             print(f"[AsyncSaver] Error in background worker: {e}")

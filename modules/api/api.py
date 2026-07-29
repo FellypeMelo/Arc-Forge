@@ -227,6 +227,14 @@ class Api:
             for auth in shared.cmd_opts.api_auth.split(","):
                 user, password = auth.split(":")
                 self.credentials[user] = password
+        elif shared.cmd_opts.webui_is_non_local:
+            print(
+                "WARNING: You are running the API with --listen, --share, --server-name, "
+                "or --ngrok, which makes it reachable over the network (or the public internet, "
+                "with --share), but no --api-auth is set. The full /sdapi/v1/* REST API "
+                "(including txt2img/img2img and, if --api-server-stop is set, remote server "
+                "kill/restart) is completely unauthenticated. Set --api-auth to require a login."
+            )
 
         self.router = APIRouter()
         self.app = app

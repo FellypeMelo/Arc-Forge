@@ -635,6 +635,26 @@ def _atomically_save_image(image_to_save, info, filename_without_extension, exte
     """
     temp_file_path = f"{filename_without_extension}.tmp"
 
+    # The temp path is fully predictable (deterministic date/seed/sequence
+    # naming), so a lower-trusted party with write access to this exact
+    # output directory could pre-plant a symlink there before we write to
+    # it: save_image_with_geninfo()'s image.save(temp_file_path, ...) call
+    # below would then follow the link and write image bytes through it.
+    # Neutralize that by removing whatever's currently at the path (unlink
+    # acts on the directory entry itself, never the symlink's target) and
+    # then atomically creating a fresh regular file with O_EXCL, so the
+    # save below can only ever write into a file we just created -- if
+    # something reappears at that name in between, O_EXCL makes the create
+    # fail instead of silently following it.
+    try:
+        os.remove(temp_file_path)
+    except FileNotFoundError:
+        pass
+    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+    if hasattr(os, 'O_NOFOLLOW'):
+        flags |= os.O_NOFOLLOW
+    os.close(os.open(temp_file_path, flags, 0o644))
+
     save_image_with_geninfo(image_to_save, info, temp_file_path, extension, existing_pnginfo=existing_pnginfo, pnginfo_section_name=pnginfo_section_name)
 
     filename = filename_without_extension + extension
@@ -802,14 +822,28 @@ def save_image(image, path, basename, seed=None, prompt=None, extension='png', i
             # second image later in the same batch doesn't pick the same
             # name, and tell the worker to skip its own (now redundant, and
             # by then wrong) collision check for the main file.
+            # Use an atomic exclusive-create (O_CREAT|O_EXCL) instead of a
+            # check-then-create (os.path.exists() followed by open()): the
+            # latter is a TOCTOU race when two save_image() calls run
+            # concurrently (e.g. two UI Save clicks, which are not
+            # serialized by the app's generation lock), letting both land
+            # on the same candidate name and forcing "Replace" on both,
+            # silently overwriting one of the outputs. O_CREAT|O_EXCL is
+            # atomic at the OS level, so only one of the racing calls can
+            # ever win a given candidate name.
             n = 0
             candidate = fullfn_without_extension
-            while os.path.exists(candidate + extension):
-                n += 1
-                candidate = f"{fullfn_without_extension}-{n}"
+            while True:
+                candidate_fullfn = candidate + extension
+                try:
+                    fd = os.open(candidate_fullfn, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                    os.close(fd)
+                    break
+                except FileExistsError:
+                    n += 1
+                    candidate = f"{fullfn_without_extension}-{n}"
             fullfn_without_extension = candidate
-            fullfn = fullfn_without_extension + extension
-            open(fullfn, 'a').close()
+            fullfn = candidate_fullfn
             worker_replace_action = "Replace"
 
         save_image_async(image, fullfn, info=info, params={
@@ -817,6 +851,14 @@ def save_image(image, path, basename, seed=None, prompt=None, extension='png', i
             'existing_pnginfo': params.pnginfo,
             'pnginfo_section_name': pnginfo_section_name,
             'replace_action': worker_replace_action,
+            # The main file's collision handling was already resolved above
+            # (worker_replace_action forces "Replace" there since the name is
+            # pre-reserved), but side files (4chan JPG, .txt) are written by
+            # the worker at their own derived paths and never went through
+            # that reservation. Thread the real user setting through
+            # separately so they still get their own collision check, same
+            # as the synchronous path below does.
+            'side_files_replace_action': replace_action,
             'save_txt': opts.save_txt,
             'export_for_4chan': opts.export_for_4chan,
             'target_side_length': opts.target_side_length,

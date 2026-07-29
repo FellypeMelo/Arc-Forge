@@ -1,4 +1,15 @@
 # this code is adapted from the script contributed by anon from /h/
+#
+# NOTE (status of this module): RestrictedUnpickler/check_pt/load below are NOT
+# wired into the checkpoint-loading path used by this fork. torch.load is not
+# monkeypatched to modules.safe.load (see the commented-out line near the
+# bottom of this file), and backend/loader.py's forge_loader() reads
+# checkpoints via backend.utils.load_torch_file(), which uses its own pickle
+# module (backend/misc/checkpoint_pickle.py, which carries its own
+# independent allow-list) rather than anything in this file. This module is
+# kept for extension/back-compat purposes only (see the `Extra` class and
+# `load_with_extra`, which some third-party extensions call directly). Do not
+# assume importing/testing this module implies it protects real model loads.
 
 import pickle
 import collections
@@ -193,4 +204,6 @@ with safe.Extra(handler):
 
 unsafe_torch_load = torch.load
 # torch.load = load  <- Forge do not need it!
+# (intentionally left disabled: this module's protections are not the live
+# checkpoint-loading guard for this fork -- see the module docstring above)
 global_extra_handler = None
