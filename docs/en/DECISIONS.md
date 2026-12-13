@@ -2,61 +2,60 @@
 
 # DECISIONS — Arc-Forge (ADRs)
 
-Retroactive ADRs: decisions already visible in the code. Short format: context → decision → consequence.
+Architectural Decision Records documenting the engineering choices behind Arc-Forge (`context → decision → consequence`).
 
-## ADR-001 — Fork of Forge, not a new app
+## ADR-001 — Standalone Intel Arc XPU Studio Architecture
 
-Context: needed a complete SD stack (UI, LoRA, ControlNet, extensions) on Arc. Decision: fork stable-diffusion-webui-forge; isolate the Arc layer in `backend/xpu/`. Consequence: inherits the whole ecosystem; the cost is a harder rebase against upstream.
+Context: General-purpose diffusion UIs carried heavy multi-vendor backends and legacy monolith coupling that slowed startup and blocked headless/agent automation. Decision: Establish Arc-Forge as an independent, XPU-only diffusion studio organized around `backend/xpu/`, `backend/diffusion_engine/`, `backend/server/`, and `rust-ui/`. Consequence: Clean ownership, fast startup, and direct control over memory, UI, and MCP transports.
 
-## ADR-002 — Native PyTorch XPU, no IPEX
+## ADR-002 — Native PyTorch XPU, No IPEX
 
-Context: IPEX (intel-extension-for-pytorch) has historically been fragile and lagged behind torch releases. Decision: native torch XPU wheels (stable or nightly via `install-pytorch-xpu.bat`); IPEX env vars deliberately omitted (`webui.py:6-8`). Consequence: fewer dependencies, a clean upgrade path; loses IPEX-specific kernels.
+Context: IPEX (`intel-extension-for-pytorch`) historically lagged behind PyTorch releases and added fragile packaging constraints. Decision: Use native PyTorch XPU wheels (`install-pytorch-xpu.bat` on Windows, `--index-url https://download.pytorch.org/whl/xpu` on Linux). Consequence: Fewer dependencies and a clean upgrade path.
 
-## ADR-003 — Own chunked attention (4GB limit)
+## ADR-003 — Chunked SDPA Attention (4GB Driver Allocation Guard)
 
-Context: the Arc driver does not allocate a single block >4GB (compute-runtime#627). Decision: `attention_xpu_chunked` — SDPA in chunks per batch; per query-sequence chunking for GQA. Default ON, toggle for debugging only. Consequence: high resolutions work; slight overhead when chunking triggers.
+Context: Intel Arc drivers fail when a single contiguous buffer allocation exceeds 4GB (`compute-runtime#627`). Decision: `attention_xpu_chunked` runs SDPA in chunks per batch and per query-sequence for GQA, enabled by default. Consequence: High-resolution latent attention succeeds reliably with minimal overhead.
 
-## ADR-004 — channels_last (NHWC) default ON
+## ADR-004 — `channels_last` (NHWC) Default ON
 
-Context: uncertainty about a regression on B580. Decision: measured on real hardware — 1.73x faster (SD1.5 512x512/20: 6.84s→3.95s), confirmed correct. Default ON; toggle for SDXL/Flux, which are not validated. Consequence: a large gain on convs; residual risk on untested architectures.
+Context: Conv2D throughput on Intel Arc B580 showed a major gap under NCHW vs NHWC. Decision: Measured 1.73× speedup (SD 1.5 512×512/20: 6.84s → 3.95s); keep `channels_last` enabled by default on XPU Conv2D pipelines. Consequence: Substantial speedups on convolutional UNets.
 
-## ADR-005 — FP16 default, FP8 opt-in
+## ADR-005 — FP16/BF16 Default, FP8 Opt-In
 
-Context: Arc performs well on FP16/BF16; FP8 is experimental. Decision: `arc_precision_mode` defaults to "Auto (FP16)", "FP8 (Turbo)" is opt-in on B580+ with a fallback if torch lacks float8. Consequence: stability first; FP8 has a loose microbenchmark (`benchmark_fp8_breakdown.py`) but no quality validation.
+Context: Arc hardware executes FP16/BF16 reliably; FP8 support varies by kernel/model. Decision: Default to FP16/BF16 precision and keep FP8 opt-in with automatic fallback when unsupported. Consequence: Stability first.
 
-## ADR-006 — Tiled VAE: encode forced, decode with fallback
+## ADR-006 — Tiled VAE: Forced Tiled Encode, Single-Shot Decode with OOM Fallback
 
-Context: high-res encode blows past 12GB; decode ≤1024px fits (~4.6GB) and single-shot is 2-3x faster than tiled. Decision: `VAE_ENCODE_ALWAYS_TILED` per GPU config; single-shot decode with an OOM→tiled fallback in `backend/patcher/vae.py`. Consequence: speed without OOM.
+Context: High-resolution VAE encoding spikes VRAM above 12GB, while decode ≤1024px fits (~4.6GB) and runs 2–3× faster un-tiled. Decision: Enable `VAE_ENCODE_ALWAYS_TILED` per GPU profile and run single-shot decode with automatic OOM→tiled fallback in `backend/patcher/vae.py`. Consequence: Speed at standard resolutions without OOM at high resolutions.
 
-## ADR-007 — Block offload only when it doesn't fit
+## ADR-007 — Dynamic Block Offload Only When Needed
 
-Context: an older version enabled offload in NORMAL_VRAM — overhead for zero benefit. Decision: only activate when `model_gpu_memory_when_using_cpu_swap != -1` (`memory_management.py:885`). Persistent pinned-memory staging per parameter. Consequence: large models run on 8GB; no cost when the model already fits.
+Context: Always-on CPU offload wastes bandwidth when models already fit in VRAM. Decision: Activate persistent pinned-memory parameter/buffer staging (`XPUBlockManager`) only when the VRAM planner predicts the model exceeds the target budget. Consequence: Large DiT models run on 8GB cards without penalizing 12–16GB fits.
 
-## ADR-008 — DeepCache deliberately disabled
+## ADR-008 — Persistent SYCL / oneDNN Kernel Cache
 
-Context: the current implementation caches OUTER high-res blocks — saves almost nothing, degrades quality, desyncs 2nd-order samplers. Decision: do not enable it (`sampling_function.py:441`); code kept for a future reimplementation with deep blocks. Consequence: dead code in the repo until a decision is made (see Pending).
+Context: Re-JITing SYCL kernels on every launch made cold runs slow. Decision: Set `SYCL_CACHE_PERSISTENT=1`, `SYCL_PI_LEVEL_ZERO_USE_IMMEDIATE_COMMAND_LISTS=1`, and `ONEDNN_PRIMITIVE_CACHE_CAPACITY=1024` before importing `torch` in `server.py`. Consequence: Warm launches start quickly.
 
-## ADR-009 — OpenVINO as an optional path, off by default
+## ADR-009 — OpenVINO UNet-Only + NNCF INT8/INT4 + `CACHE_DIR` (Opt-In)
 
-Context: OV can accelerate on Intel, but integrating it with the Forge pipeline (LoRA/CN/patches) is invasive. Decision: `openvino_enable` flag (default off); wrappers replace unet/vae/text_encoder in the loader; IR cached by sha256 under `models/OpenVINO/`. Consequence: an isolated experimental path; LoRA/ControlNet do not work on it; missing a compiled-blob cache (CACHE_DIR). State as of 2026-07: broken end-to-end (text encoder wrapper without `.transformer` → `AttributeError` in the engine; wrong SDXL time_ids) — see [STATE.md](../../STATE.md), issues 1-2. Architecture accepted; the fix is pending.
+Context: Wrapping text encoders and VAEs in OpenVINO broke tensor contracts, and kernel recompilation on every load was slow. Decision: Keep CLIP and VAE on torch/XPU and run only the UNet through OpenVINO with `CACHE_DIR` compiled blob caching and optional NNCF INT8/INT4 compression. Consequence: Measured B580 SDXL@512 throughput of 11.98 it/s (INT8) and 12.60 it/s (INT4).
 
-## ADR-011 — Vendored ToMe
+## ADR-010 — Vendored Token Merging (`backend/misc/tomesd.py`)
 
-Context: token merging speeds up the UNet at a ratio of 0.3-0.5. Decision: vendored implementation in `backend/misc/tomesd.py` (inherited from Forge), applied via `apply_token_merging` (`sd_models.py:456`), options `token_merging_ratio*`. Consequence: no external runtime dependency; the `tomesd==0.1.3` entry in requirements is dead weight — remove it.
+Context: Token merging accelerates UNet attention at ratios of 0.3–0.5 without requiring an external `tomesd` wheel. Decision: Keep the self-contained implementation in `backend/misc/tomesd.py`. Consequence: Zero external runtime dependency.
 
-## ADR-010 — Persistent SYCL kernel cache
+## ADR-011 — Remove Legacy Monolith UI, CUDA & Non-XPU Paths
 
-Context: every launch re-JITed kernels — slow startup and slow first generation. Decision: `SYCL_CACHE_PERSISTENT=1` + `ONEDNN_PRIMITIVE_CACHE_CAPACITY=1024` in `webui.py`. Consequence: warm launches are fast; the cache invalidates itself on a driver upgrade.
+Context: Maintaining CUDA, xformers, DirectML, MPS, ROCm, IPEX, and legacy UI code (~170k LOC) created dead code, slow startup, and GIL contention. Decision: Remove all non-XPU backends and legacy UI modules entirely; isolate options and paths in `backend/config.py`. Consequence: Predictable XPU+CPU codebase.
 
----
+## ADR-012 — Rust Web Gateway + Embedded Liquid Glass UI + Headless Python XPU Worker
 
-## PENDING decisions
+Context: Python-hosted UIs suffered from slow boot, GIL stalls during gallery scanning, and limited canvas ergonomics for inpainting and MOSS-Image layout boxes. Decision: Run Python headless (`server.py` + `backend/server/`) behind a single Rust `axum` binary (`rust-ui/`) serving embedded HTML/CSS/JS, a native PNG-metadata gallery with 320px thumbnails, and `WorkerSupervisor`. Consequence: Instant UI startup, non-blocking gallery I/O, and automatic worker recovery.
 
-| # | Question | Options | Note |
-|---|---|---|---|
-| P-1 | Xe-Diffusion.cpp bridge | Arc-Forge calling `sd-cli` (stable-diffusion.cpp) via subprocess for low-VRAM GGUF mode vs. keeping everything in torch | Xe-Diffusion.cpp today is a vanilla clone with no original code; a bridge would give GGUF/4GB support with no fork maintenance cost |
-| P-2 | Fate of deep_cache.py | Reimplement with deep low-res blocks vs. delete the module + tests | See ADR-008 |
-| P-3 | INT8 NNCF | Quantize the UNet on the OV path (NNCF weight compression) — once the OV path stabilizes | Gap (c) of the suite |
-| P-4 | /v1/images | OpenAI-compatible endpoint over the existing queue vs. an external proxy | Gap (f); align with the rest of the Arc Suite |
-| P-5 | Dependency pinning | `openvino`, `optimum-intel`, `torch` are unpinned today | The build is not reproducible |
-| P-6 | vae_cache | Wire it into live-preview (the only case with a real hit) vs. remove it | Off by default today, pure overhead if enabled |
+## ADR-013 — Strict Stage Isolation, VRAM Planner & Declarative Recipes
+
+Context: Large DiTs and heavy text encoders (FLUX T5-XXL, Z-Image Qwen3, MOSS-Image Qwen3.5-9B) cannot coexist in 8–12GB VRAM, especially at 2K–4K. Decision: Enforce sequential stage eviction (`StageIsolator`), buffer-aware block offload (`XPUBlockManager`), 1-pass tiled VAE, latent tiled diffusion, `PromptEmbeddingCache`, and `models/recipes.toml` header-only detection. Consequence: Predictable low-VRAM execution and 1-click shared dependency downloads.
+
+## ADR-014 — Native Rust MCP Engine, Unified FIFO Queue & Optional `--api-token`
+
+Context: AI agents need reliable, low-token control over generation, masking, comparison, model discovery (Civitai + HuggingFace Hub), and presets without duplicating VRAM or racing with the Web UI. Decision: Embed a zero-extra-crate MCP JSON-RPC 2.0 server (`rust-ui/src/mcp.rs`) supporting Streamable HTTP (`/mcp`) and `--mcp-stdio`, route all UI/REST/MCP generation through a single FIFO `JobManager` (`jobs.rs`) with live SSE sync, and add constant-time `--api-token` middleware (`main.rs`). Consequence: Full AI-agent control synchronized live with the browser Studio.

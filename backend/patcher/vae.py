@@ -53,6 +53,17 @@ def get_tiled_scale_steps(width, height, tile_x, tile_y, overlap):
     return math.ceil((height / (tile_y - overlap))) * math.ceil((width / (tile_x - overlap)))
 
 
+def get_adaptive_vae_tile_size(free_vram_mb: float, base_tile: int = 64) -> int:
+    """Choose a safe latent tile size for tiled VAE based on available VRAM."""
+    if free_vram_mb <= 0:
+        return base_tile
+    if free_vram_mb < 3500:
+        return min(base_tile, 32)
+    if free_vram_mb < 6500:
+        return min(base_tile, 48)
+    return base_tile
+
+
 def tiled_scale(samples, function, tile_x=64, tile_y=64, overlap=8, upscale_amount=4, out_channels=3, output_device="cpu"):
     return tiled_scale_multidim(samples, function, (tile_y, tile_x), overlap, upscale_amount, out_channels, output_device)
 
@@ -101,6 +112,39 @@ class VAE:
         n.output_device = self.output_device
         return n
 
+    def decode_tiled_single_pass_(self, samples, tile_x=64, tile_y=64, overlap=16):
+        """
+        Single-pass feathered tiled VAE decode (~3x faster than 3-pass decode_tiled_).
+        Used as the primary tiled decode path for big images on Intel Arc.
+        """
+        decode_fn = lambda a: (self.first_stage_model.decode(a.to(self.vae_dtype).to(self.device)) + 1.0).float()
+        output = tiled_scale(
+            samples,
+            decode_fn,
+            tile_x=tile_x,
+            tile_y=tile_y,
+            overlap=overlap,
+            upscale_amount=self.downscale_ratio,
+            output_device=self.output_device,
+        )
+        output.div_(2.0)
+        output.clamp_(min=0.0, max=1.0)
+        return output
+
+    def encode_tiled_single_pass_(self, pixel_samples, tile_x=512, tile_y=512, overlap=64):
+        """Single-pass feathered tiled VAE encode (~3x faster than 3-pass encode_tiled_)."""
+        encode_fn = lambda a: self.first_stage_model.encode((2. * a - 1.).to(self.vae_dtype).to(self.device)).float()
+        return tiled_scale(
+            pixel_samples,
+            encode_fn,
+            tile_x=tile_x,
+            tile_y=tile_y,
+            overlap=overlap,
+            upscale_amount=(1 / self.downscale_ratio),
+            out_channels=self.latent_channels,
+            output_device=self.output_device,
+        )
+
     def decode_tiled_(self, samples, tile_x=64, tile_y=64, overlap=16):
         steps = samples.shape[0] * get_tiled_scale_steps(samples.shape[3], samples.shape[2], tile_x, tile_y, overlap)
         steps += samples.shape[0] * get_tiled_scale_steps(samples.shape[3], samples.shape[2], tile_x // 2, tile_y * 2, overlap)
@@ -131,7 +175,9 @@ class VAE:
 
     def decode_inner(self, samples_in):
         if memory_management.VAE_ALWAYS_TILED:
-            return self.decode_tiled(samples_in).to(self.output_device)
+            free_mb = memory_management.get_free_memory(self.device) / (1024 * 1024)
+            tile_sz = get_adaptive_vae_tile_size(free_mb, base_tile=64)
+            return self.decode_tiled(samples_in, tile_x=tile_sz, tile_y=tile_sz).to(self.output_device)
 
         try:
             memory_used = self.memory_used_decode(samples_in.shape, self.vae_dtype)
@@ -156,15 +202,14 @@ class VAE:
             # Step 1: Clear memory cache to maximize available VRAM
             memory_management.soft_empty_cache(True)
             
-            # Step 2: Retry with tiled decode (standard tile size)
+            # Step 2: Retry with single-pass tiled decode first (fast), then 3-pass/32x32
             try:
-                pixel_samples = self.decode_tiled_(samples_in)
-                print("[Arc-Forge Recovery] Tiled VAE decode successful")
+                pixel_samples = self.decode_tiled_single_pass_(samples_in)
+                print("[Arc-Forge Recovery] Single-pass tiled VAE decode successful")
             except Exception as fallback_error:
-                print(f"[Arc-Forge Recovery] Tiled VAE also failed: {fallback_error}")
+                print(f"[Arc-Forge Recovery] Single-pass tiled VAE failed: {fallback_error}")
                 # Step 3: Last resort - reduce tile size strictly for stability
                 try:
-                    # Very small tiles to ensure success even on low VRAM
                     pixel_samples = self.decode_tiled_(samples_in, tile_x=32, tile_y=32, overlap=16)
                     print("[Arc-Forge Recovery] Minimal tile (32x32) decode successful")
                 except Exception as final_error:
@@ -181,9 +226,14 @@ class VAE:
         else:
             return wrapper(self.decode_inner, samples_in)
 
-    def decode_tiled(self, samples, tile_x=64, tile_y=64, overlap=16):
+    def decode_tiled(self, samples, tile_x=64, tile_y=64, overlap=16, single_pass=None):
         memory_management.load_model_gpu(self.patcher)
-        output = self.decode_tiled_(samples, tile_x, tile_y, overlap)
+        if single_pass is None:
+            single_pass = memory_management.is_intel_xpu()
+        if single_pass:
+            output = self.decode_tiled_single_pass_(samples, tile_x, tile_y, overlap)
+        else:
+            output = self.decode_tiled_(samples, tile_x, tile_y, overlap)
         return output.movedim(1, -1)
 
     def encode_inner(self, pixel_samples):
@@ -217,8 +267,13 @@ class VAE:
         else:
             return wrapper(self.encode_inner, pixel_samples)
 
-    def encode_tiled(self, pixel_samples, tile_x=512, tile_y=512, overlap=64):
+    def encode_tiled(self, pixel_samples, tile_x=512, tile_y=512, overlap=64, single_pass=None):
         memory_management.load_model_gpu(self.patcher)
         pixel_samples = pixel_samples.movedim(-1, 1)
-        samples = self.encode_tiled_(pixel_samples, tile_x=tile_x, tile_y=tile_y, overlap=overlap)
+        if single_pass is None:
+            single_pass = memory_management.is_intel_xpu()
+        if single_pass:
+            samples = self.encode_tiled_single_pass_(pixel_samples, tile_x=tile_x, tile_y=tile_y, overlap=overlap)
+        else:
+            samples = self.encode_tiled_(pixel_samples, tile_x=tile_x, tile_y=tile_y, overlap=overlap)
         return samples

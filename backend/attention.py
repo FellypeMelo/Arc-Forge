@@ -7,18 +7,6 @@ from backend import memory_management
 from backend.misc.sub_quadratic_attention import efficient_dot_product_attention
 
 
-BROKEN_XFORMERS = False
-if memory_management.xformers_enabled():
-    import xformers
-    import xformers.ops
-
-    try:
-        x_vers = xformers.__version__
-        BROKEN_XFORMERS = x_vers.startswith("0.0.2") and not x_vers.startswith("0.0.20")
-    except:
-        pass
-
-
 FORCE_UPCAST_ATTENTION_DTYPE = memory_management.force_upcast_attention_dtype()
 
 
@@ -239,7 +227,7 @@ def attention_split(q, k, v, heads, mask=None, attn_precision=None, skip_reshape
             for i in range(0, q.shape[1], slice_size):
                 end = i + slice_size
                 if upcast:
-                    with torch.autocast(enabled=False, device_type='cuda'):
+                    with torch.autocast(enabled=False, device_type=q.device.type):
                         s1 = torch.einsum('b i d, b j d -> b i j', q[:, i:end].float(), k.float()) * scale
                 else:
                     s1 = torch.einsum('b i d, b j d -> b i j', q[:, i:end], k) * scale
@@ -280,50 +268,6 @@ def attention_split(q, k, v, heads, mask=None, attn_precision=None, skip_reshape
         .reshape(b, -1, heads * dim_head)
     )
     return r1
-
-
-def attention_xformers(q, k, v, heads, mask=None, attn_precision=None, skip_reshape=False):
-    if skip_reshape:
-        b, _, _, dim_head = q.shape
-    else:
-        b, _, dim_head = q.shape
-        dim_head //= heads
-
-    if BROKEN_XFORMERS and b * heads > 65535:
-        return attention_pytorch(q, k, v, heads, mask, skip_reshape=skip_reshape)
-
-    if skip_reshape:
-        q, k, v = map(
-            lambda t: t.reshape(b * heads, -1, dim_head),
-            (q, k, v),
-        )
-    else:
-        q, k, v = map(
-            lambda t: t.reshape(b, -1, heads, dim_head),
-            (q, k, v),
-        )
-
-    if mask is not None:
-        pad = 8 - q.shape[1] % 8
-        mask_out = torch.empty([q.shape[0], q.shape[1], q.shape[1] + pad], dtype=q.dtype, device=q.device)
-        mask_out[:, :, :mask.shape[-1]] = mask
-        mask = mask_out[:, :, :mask.shape[-1]]
-
-    out = xformers.ops.memory_efficient_attention(q, k, v, attn_bias=mask)
-
-    if skip_reshape:
-        out = (
-            out.unsqueeze(0)
-            .reshape(b, heads, -1, dim_head)
-            .permute(0, 2, 1, 3)
-            .reshape(b, -1, heads * dim_head)
-        )
-    else:
-        out = (
-            out.reshape(b, -1, heads * dim_head)
-        )
-
-    return out
 
 
 def attention_pytorch(q, k, v, heads, mask=None, attn_precision=None, skip_reshape=False):
@@ -437,23 +381,6 @@ def normal_attention_single_head_spatial(q, k, v):
     return h_
 
 
-def xformers_attention_single_head_spatial(q, k, v):
-    # compute attention
-    B, C, H, W = q.shape
-    q, k, v = map(
-        lambda t: t.view(B, C, -1).transpose(1, 2).contiguous(),
-        (q, k, v),
-    )
-
-    try:
-        out = xformers.ops.memory_efficient_attention(q, k, v, attn_bias=None)
-        out = out.transpose(1, 2).reshape(B, C, H, W)
-    except NotImplementedError as e:
-        out = slice_attention_single_head_spatial(q.view(B, -1, C), k.view(B, -1, C).transpose(1, 2),
-                                                  v.view(B, -1, C).transpose(1, 2)).reshape(B, C, H, W)
-    return out
-
-
 def pytorch_attention_single_head_spatial(q, k, v):
     # compute attention
     B, C, H, W = q.shape
@@ -475,9 +402,6 @@ def pytorch_attention_single_head_spatial(q, k, v):
 if memory_management.is_intel_xpu() and _arc_native_attention_enabled():
     print("Using native XPU attention")
     attention_function = attention_pytorch
-elif memory_management.xformers_enabled():
-    print("Using xformers cross attention")
-    attention_function = attention_xformers
 elif memory_management.pytorch_attention_enabled():
     print("Using pytorch cross attention")
     attention_function = attention_pytorch
@@ -491,9 +415,6 @@ else:
 if memory_management.is_intel_xpu() and _arc_native_attention_enabled():
     print("Using native XPU attention for VAE")
     attention_function_single_head_spatial = pytorch_attention_single_head_spatial
-elif memory_management.xformers_enabled_vae():
-    print("Using xformers attention for VAE")
-    attention_function_single_head_spatial = xformers_attention_single_head_spatial
 elif memory_management.pytorch_attention_enabled():
     print("Using pytorch attention for VAE")
     attention_function_single_head_spatial = pytorch_attention_single_head_spatial

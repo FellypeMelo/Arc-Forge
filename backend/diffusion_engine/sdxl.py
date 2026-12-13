@@ -13,7 +13,7 @@ from backend.nn.unet import Timestep
 import safetensors.torch as sf
 from backend import utils
 
-from modules.shared import opts
+from backend.config import opts
 
 
 class StableDiffusionXL(ForgeDiffusionEngine):

@@ -1,207 +1,254 @@
-🇬🇧 English | [🇧🇷 Português](README.pt-BR.md)
+<div align="center">
+
+<img src="rust-ui/web/logo.svg" width="76" height="76" alt="Arc-Forge logo" />
 
 # Arc-Forge
 
-> Intel Arc GPU support for Stable Diffusion WebUI Forge.
+**Standalone Intel Arc XPU AI Diffusion Studio & Native Rust MCP Engine**
 
-[![License: AGPL v3](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE.txt)
-[![Python 3.10](https://img.shields.io/badge/python-3.10-blue.svg)](launch.py)
-[![Maturity: Alpha](https://img.shields.io/badge/maturity-alpha-orange.svg)](STATE.md)
-[![Upstream: Forge](https://img.shields.io/badge/upstream-stable--diffusion--webui--forge-lightgrey.svg)](https://github.com/lllyasviel/stable-diffusion-webui-forge)
+English | [Português (Brasil)](README.pt-BR.md)
 
-Arc-Forge is a fork of [lllyasviel's Stable Diffusion WebUI Forge](https://github.com/lllyasviel/stable-diffusion-webui-forge) that adds a dedicated Intel Arc (A-series and B-series) inference path alongside the existing NVIDIA/CUDA path. Everything you already know about Forge — the Gradio UI, the `/sdapi/v1/*` REST API, LoRA, ControlNet, extensions — is unchanged. What's new lives almost entirely in `backend/xpu/`.
+[![Tests](https://github.com/FellypeMelo/Arc-Forge/actions/workflows/tests.yml/badge.svg)](https://github.com/FellypeMelo/Arc-Forge/actions/workflows/tests.yml)
+[![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL%203.0-blue.svg)](LICENSE.txt)
+[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![Rust Stable](https://img.shields.io/badge/Rust-stable-000000?logo=rust&logoColor=white)](https://www.rust-lang.org/)
+[![Target: Intel Arc XPU](https://img.shields.io/badge/Target-Intel%20Arc%20XPU-0071C5?logo=intel&logoColor=white)](https://pytorch.org/)
+[![MCP Native](https://img.shields.io/badge/MCP-42%20Tools%20%7C%20HTTP%20%26%20Stdio-7C3AED)](docs/MCP.md)
 
-There is no CI pipeline and no automated release process here. This is a solo-maintained fork; treat version-to-version stability accordingly and read [STATE.md](STATE.md) before relying on it for anything unattended.
+</div>
 
-## Why this fork exists
+---
 
-Upstream Forge targets CUDA. Getting it to run well on Intel Arc means solving problems CUDA users never see:
+## Overview
 
-- Arc's driver rejects any single allocation over 4GB ([Intel compute-runtime#627](https://github.com/intel/compute-runtime/issues/627)), which breaks naive scaled-dot-product-attention on anything but small resolutions.
-- Consumer Arc cards ship with 6-16GB of VRAM, so VAE tiling and block-level weight offload aren't optional extras, they're required for SDXL to run at all on the smaller cards.
-- Intel's own PyTorch extension, IPEX, has historically lagged behind upstream PyTorch releases. Arc-Forge deliberately targets native PyTorch XPU wheels instead — see ADR-002 in [docs/en/DECISIONS.md](docs/en/DECISIONS.md).
+**Arc-Forge v2.2** is a purpose-built, standalone AI image generation studio engineered from the ground up for **Intel Arc XPU** graphics and **full AI-agent control**. A single compiled Rust/Axum gateway (`rust-ui/`) serves the embedded Liquid Glass Web UI, manages a unified async FIFO job queue, exposes a native **42-tool Model Context Protocol (MCP)** engine, and supervises a headless PyTorch XPU worker (`server.py` + `backend/`).
 
-Arc-Forge packages the fixes for those problems as a GPU-detection layer plus a set of targeted workarounds, so the rest of the Forge stack (UI, API, extensions, model support) can be used unmodified.
+## Key Capabilities
+
+- **Pure Intel Arc XPU Engine (Zero CUDA):** 100% native PyTorch XPU execution (`bfloat16`/`fp16`), `channels_last` (NHWC) convolutions, `<4 GB` chunked fused SDPA attention, CPU-pinned block offloading (`backend/xpu/block_manager.py`), strict stage isolation (`StageIsolator`), 1-pass feathered tiled VAE, and `mmap` checkpoint loading.
+- **Native Rust MCP Engine (`rust-ui/src/mcp.rs`):** Built directly into the `arc-forge-ui` binary with **Streamable HTTP (`POST /mcp`)** and **`--mcp-stdio`** (standalone or bridged via `--mcp-gateway-url`). Exposes **42 tools**, **8 resources**, **3 resource templates**, and **3 prompts** — allowing AI agents to inspect VRAM, plan execution, search/download models, generate, create inpainting masks, compare variations, upscale, and manage presets.
+- **Shared Async FIFO Job Queue + Live Web UI Sync (`rust-ui/src/jobs.rs`):** UI clicks, REST requests, and MCP agents share one serialized GPU queue with JSONL persistence (`outputs/.cache/jobs_history.jsonl`) and real-time SSE (`/api/v1/jobs/events`). When an AI agent generates an image, the Studio updates live.
+- **Liquid Glass Studio UI (`rust-ui/web/`):** Single embedded web app with **Studio**, **Styles (LoRAs)**, **Gallery**, **Civitai Browser**, **Presets**, **Erase & Redraw** inpainting canvas, **MOSS Layout Boxes**, **2-Pass Hires.fix**, and **Spandrel Neural Upscaling** (`2×`/`4×`).
+- **Built-in Civitai & HuggingFace Hub Integration (`civitai.rs`, `hf.rs`):**
+  - **Civitai (`civitai.com` & `civitai.red`):** Compact agent-friendly search returning trigger words (`trained_words`) and `sha256`, `base_models` filtering (`Flux.1 D`, `SDXL 1.0`, `Pony`, `Illustrious`, `SD 1.5`), `CIVITAI_API_KEY` env support, HTTP `Range` resume, overwrite guards (`409 Conflict`), and download cancellation.
+  - **HuggingFace Hub:** Repo search, recursive model-file listing, `HF_TOKEN` env support, HTTP `Range` resume, overwrite guards, and cancellation.
+- **Autonomous Vision & Editing Tools:** Pure-Rust `create_mask` (feathered/inverted masks saved to `outputs/.masks/`), `compare_images` (2–9 image contact-sheet grids), and `save_reference_image` (`outputs/.refs/`), avoiding multi-MB raw base64 round-trips.
+- **Saved Presets & Optional `--api-token` Security:** 4 built-in presets plus persistent user presets (`outputs/.presets.json`), and constant-time Bearer / `X-API-Key` / `?token=` authentication (`--api-token` or `ARC_FORGE_API_TOKEN`) protecting `/api/*`, `/v1/*`, `/gallery/api/*`, and `/mcp`.
+
+---
 
 ## Architecture
 
 ```mermaid
-flowchart TB
-    subgraph Startup
-        A["webui-user.bat / webui.sh"] --> B["launch.py"]
-        B --> C["webui.py<br/>sets SYCL_CACHE_PERSISTENT, ONEDNN_* env vars<br/>before torch is imported"]
+flowchart LR
+    UI["Browser Studio (http://127.0.0.1:7860)"] <-->|"HTTP / SSE"| GW
+    Agent["AI Agent (MCP HTTP / --mcp-stdio)"] <-->|"JSON-RPC 2.0"| GW
+
+    subgraph GW["Rust Gateway & MCP Engine (rust-ui/)"]
+        Assets["Embedded Liquid Glass UI"]
+        MCP["Native MCP Engine (42 Tools, Resources, Prompts)"]
+        Jobs["Async FIFO Job Queue + SSE (/api/v1/jobs/*)"]
+        Gal["Gallery & PNG Metadata (/gallery/*)"]
+        Hubs["Civitai & HuggingFace Hub Downloaders"]
+        Presets["Saved Presets & Auth Middleware"]
+        Sup["WorkerSupervisor"]
     end
-    C --> D["modules_forge.initialize_forge"]
-    D --> E["modules/<br/>Gradio UI + FastAPI /sdapi/v1/* API"]
-    E --> F["backend/<br/>loader.py, diffusion_engine/ (sd15, sdxl, sd35, flux, chroma, z_image),<br/>patcher/ (lora, controlnet, vae, unet), sampling/"]
-    F --> G["backend/xpu/<br/>device.py (GPU detection) · config.py (per-GPU VRAM/VAE profile)<br/>attention.py (chunked SDPA, 4GB-safe) · block_manager.py (JIT weight offload)<br/>vae_cache.py (wired, off by default) · memory.py · safety.py · stats.py"]
-    F -. "optional, off by default" .-> H["backend/openvino.py<br/>optimum-intel path — broken end-to-end, see ADR-009"]
-    F --> I["extensions-builtin/<br/>ControlNet, LoRA, MultiDiffusion, Never-OOM,<br/>preprocessors (detectron2, midas, ...)"]
+
+    GW <-->|"HTTP / SSE (127.0.0.1:7861)"| Py["server.py (Headless FastAPI XPU Worker)"]
+
+    subgraph PyBox["Python XPU Engine (backend/)"]
+        Py --> Reg["models_registry.py + recipes.toml"]
+        Py --> Eng["diffusion_engine/ (SD1.5, SDXL, Flux, Chroma, SD3.5, Z-Image, MOSS)"]
+        Py --> XPU["xpu/ (Block Offload, Fused SDPA, VRAM Planner, Tiled Diffusion, Spandrel)"]
+    end
 ```
 
-`backend/xpu/` and the OpenVINO path are the fork's own contribution. Everything else in the diagram is inherited from upstream Forge.
+---
 
 ## Quickstart
 
-### Windows
+### Prerequisites
 
-```powershell
-git clone https://github.com/FellypeMelo/Arc-Forge
-cd Arc-Forge
-.\webui-user.bat
-```
+- **GPU:** Intel Arc discrete GPU (A-series or B-series) or Intel Core Ultra integrated Arc graphics.
+- **Drivers:** Up-to-date Intel GPU drivers for Linux or Windows.
+- **Python:** 3.10+ (`venv` recommended).
+- **Rust:** Stable toolchain (`cargo`) to compile `rust-ui` on first launch.
 
-### Linux
-
-```bash
-git clone https://github.com/FellypeMelo/Arc-Forge
-cd Arc-Forge
-./webui.sh
-```
-
-The first launch creates a virtual environment, installs dependencies, and starts the Gradio UI on `http://127.0.0.1:7860`. `webui-user.bat` already sets `COMMANDLINE_ARGS=--skip-torch-cuda-test --pin-shared-memory --cuda-stream`, which is what a CUDA-less XPU box needs to boot. `webui-user.sh` ships with `COMMANDLINE_ARGS` commented out (the unmodified upstream template) — on Linux, uncomment it and set the same flags yourself.
-
-At runtime, `backend/xpu/device.py` reads the XPU device name, matches it against known Arc model strings, and `backend/xpu/config.py` applies that GPU's VRAM mode and VAE-tiling defaults automatically — there is no manual GPU-selection step.
-
-### Choosing a PyTorch build
-
-```powershell
-.\install-pytorch-xpu.bat
-```
-
-Installs into the existing `venv`/`.venv` and lets you pick:
-
-| Option | What it installs |
-|---|---|
-| **Stable** | `torch`/`torchvision`/`torchaudio` from the `xpu` PyTorch wheel index |
-| **Nightly** | Same, from the `nightly/xpu` index (`--pre`) |
-
-### Out of memory?
-
-Add `--always-low-vram` (or `--always-no-vram --vae-in-cpu` for extreme cases) to `COMMANDLINE_ARGS` in `webui-user.bat`/`webui-user.sh`, or enable **Never OOM Integrated -> Enabled for VAE (always tiled)** in the UI.
-
-## Supported GPUs
-
-**Only the Arc B580 has been run and validated on real hardware** — per [STATE.md](STATE.md): "gera imagem em Arc B580 real (SD1.5 validado)". Every other GPU below ships with a config profile in `backend/xpu/config.py` (VRAM mode + VAE tiling picked automatically by detected model) but has **not** been confirmed to actually generate an image on that hardware; STATE.md explicitly flags the A750 8GB as "não testado" (untested), and the rest are in the same position.
-
-| GPU | VRAM | Hardware validation | Auto-applied config |
-|---|---|---|---|
-| **Arc B580** | 12GB | **Validated** — real hardware, SD1.5, tests green | `vram_mode=normal`, VAE tiling forced on |
-| Arc B570 | 10GB | Not tested on real hardware | `vram_mode=normal`, VAE tiling on |
-| Arc A770 | 16GB | Not tested on real hardware | `vram_mode=normal`, VAE tiling off |
-| Arc A750 | 8GB | Not tested on real hardware (STATE.md: "não testado") | `vram_mode=low`, VAE tiling on |
-| Arc A580 | 8GB | Not tested on real hardware | `vram_mode=low`, VAE tiling on |
-| Arc A380 | 6GB | Not tested on real hardware | `vram_mode=low`, VAE tiling on |
-| Arc A310 | 4GB | Not tested on real hardware | `vram_mode=no_vram`, VAE tiling on |
-
-"Not tested" means the configuration profile exists and is reasoned about (VRAM headroom, tiling need) but has no recorded run on that GPU — it is an informed default, not a measurement. NVIDIA/CUDA GPUs continue to work through the unmodified upstream path.
-
-## OpenVINO: experimental and currently broken
-
-An optional inference path via `optimum-intel`/OpenVINO exists (`backend/openvino.py`, flag `openvino_enable`, off by default). **As of the last recorded state, it does not work end-to-end.** Per [docs/en/DECISIONS.md, ADR-009](docs/en/DECISIONS.md) and STATE.md:
-
-- The text-encoder wrapper only implements `forward()`, but the engine accesses `text_encoder.transformer.text_model.embeddings` directly — this raises an `AttributeError` before generation can start.
-- The SDXL path passes an incorrect tensor for `time_ids` (a 1536-dim embedding where a raw `[B, 6]` tensor is expected).
-- LoRA and ControlNet are no-ops on this path; `control` inputs are silently ignored.
-- There is no compiled-kernel cache (`CACHE_DIR`), so every load re-JITs.
-- Zero test coverage exists for `backend/openvino.py`.
-
-Do not enable `openvino_enable` expecting a working generation today. The PyTorch XPU path (default) is the one that has been run successfully.
-
-## Verified results
-
-The only performance number in this repository is a single, informal, unreproduced measurement, recorded in [docs/en/BENCHMARKS.md](docs/en/BENCHMARKS.md) and referenced in ADR-004:
-
-> Arc B580, SD1.5, 512x512, 20 steps, warm generation: 6.84s -> 3.95s with `channels_last` (NHWC) layout — a 1.73x speedup. Measured once on real hardware; **not reproduced since**, and the formal results table in docs/en/BENCHMARKS.md (GPU / driver / model / resolution / it/s / peak VRAM / commit) has zero filled rows.
-
-Treat this as "channels_last helped once, on one card, in one scenario" rather than a general performance claim. `channels_last` is on by default for the paths it has been exercised on; see ADR-004 for the toggle if you need to rule it out while debugging.
-
-## Testing & CI
-
-There is **no CI pipeline in this repository** — upstream Forge deleted its entire `.github/` directory (workflows, issue templates, PR template) in 2024, and this fork has not restored automated checks yet. Anything below is verified by running it locally, not by a bot.
+### 1. Clone & Create a Virtual Environment
 
 ```bash
-# Python unit tests (mock-based, no GPU required)
-python -m pytest tests/ -x -q
-
-# JS lint (UI code)
-npm run lint
+git clone https://github.com/FellypeMelo/Arc-Forge.git
+cd Arc-Forge
+python3 -m venv venv
 ```
 
-`tests/` currently has 19 files: `conftest.py`, 4 tests for pre-existing upstream utility functions (`test_util.py`, `test_safe.py`, `test_sanitize_filename.py`, `test_backend_utils.py`), and 14 tests added together in the fork's `wip` snapshot commit, covering the XPU layer and inference hot paths (`test_xpu_config.py`, `test_xpu_device.py`, `test_xpu_block_manager.py`, `test_xpu_deep_cache.py`, `test_xpu_architecture.py`, `test_xpu_stats.py`, `test_xpu_vae_cache.py`, `test_attention_oom_fallback.py`, `test_compute_cond_mark_cache.py`, `test_condition_concat.py`, `test_hotpath_tensor_ops.py`, `test_image_saver_async.py`, `test_memory_management_dtype.py`, `test_unet_timestep_embedding.py`). All of them run against mocks — **none require a physical Arc GPU, and none generate an actual image.** There are no integration tests and no image-generation tests anywhere in the repo. [docs/en/ARCHITECTURE.md](docs/en/ARCHITECTURE.md) states this directly ("No integration/real-generation tests"). Real-hardware validation is manual and recorded in STATE.md and docs/en/BENCHMARKS.md, not enforced by any automated gate.
+Activate the environment:
 
-[QUALITY.md](QUALITY.md) (pt-BR, root) defines the gates a change is expected to pass (tests green, <5% perf regression vs. the last BENCHMARKS.md entry, no new warnings, docs updated in the same changeset, STATE.md kept current, functional on 8GB VRAM) — today these are self-checked, not machine-enforced. See [docs/en/TESTING.md](docs/en/TESTING.md) for the same gates restated in English with run instructions.
+- **Linux:** `source venv/bin/activate`
+- **Windows (cmd):** `venv\Scripts\activate.bat`
 
-## Project layout
+### 2. Install PyTorch XPU & Dependencies
 
+- **Windows:**
+  ```bat
+  .\install-pytorch-xpu.bat
+  pip install -r requirements_versions.txt
+  ```
+- **Linux:**
+  ```bash
+  pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/xpu
+  pip install -r requirements_versions.txt
+  ```
+
+Verify PyTorch sees your Intel Arc GPU:
+
+```bash
+python -c "import torch; print(torch.__version__, torch.xpu.is_available())"
 ```
-Arc-Forge/
-├── webui.py, launch.py          # entry points; env vars set before torch import
-├── modules/, modules_forge/     # Gradio UI, /sdapi/v1/* API, request pipeline (upstream)
-├── backend/
-│   ├── loader.py, diffusion_engine/, patcher/, sampling/   # inference engine (upstream)
-│   ├── xpu/                     # Arc-Forge's own code: device detection, per-GPU
-│   │                             config, chunked attention, block offload, VAE cache
-│   └── openvino.py              # optional OpenVINO path (off by default, broken)
-├── extensions-builtin/          # vendored upstream extensions (ControlNet, LoRA, ...)
-├── packages_3rdparty/           # vendored third-party packages (e.g. gguf)
-├── tests/                       # pytest suite (19 files, mock-based)
-├── docs/                        # bilingual internal docs: docs/en/, docs/pt-BR/ (see docs/README.md)
-├── STATE.md                     # current status, backlog, blockers (pt-BR, dated log)
-└── QUALITY.md                   # quality gates for every change (pt-BR)
+
+### 3. Add Models & Launch Arc-Forge
+
+Place checkpoints in `models/Stable-diffusion/`, LoRAs in `models/Lora/`, and upscalers in `models/ESRGAN/` — or launch first and download from the **Civitai** tab or via **MCP** (`civitai_download` / `hf_download`).
+
+- **Linux:** `./arc-forge.sh`
+- **Windows:** `.\arc-forge.bat`
+
+Open **`http://127.0.0.1:7860`** in your browser.
+
+### UI-Only Preview Mode (No GPU / No Python Worker)
+
+Explore the Studio, Gallery, Presets, Civitai browser, and `/mcp` control plane without a GPU:
+
+```bash
+./arc-forge.sh --no-spawn
 ```
 
-## Project docs
+---
 
-Arc-Forge's internal engineering docs live in [docs/](docs/README.md), mirrored in English and pt-BR with the same filenames and structure in both trees — start at [docs/README.md](docs/README.md) for the full index.
+## AI Agent Control via MCP
 
-| Doc | Content |
+Connect any MCP client (Antigravity, Claude Desktop, Cursor, etc.) using either transport — see [`docs/MCP.md`](docs/MCP.md) for the complete reference.
+
+### Streamable HTTP (Recommended with Running Studio)
+
+```json
+{
+  "mcpServers": {
+    "arc-forge": {
+      "url": "http://127.0.0.1:7860/mcp"
+    }
+  }
+}
+```
+
+### Stdio Bridge (Attaches to Running Gateway)
+
+```json
+{
+  "mcpServers": {
+    "arc-forge": {
+      "command": "/path/to/Arc-Forge/rust-ui/target/release/arc-forge-ui",
+      "args": ["--mcp-stdio", "--mcp-gateway-url", "http://127.0.0.1:7860"]
+    }
+  }
+}
+```
+
+### Environment Variables & Security
+
+| Variable | Purpose |
 |---|---|
-| [docs/en/ARCHITECTURE.md](docs/en/ARCHITECTURE.md) | Components and data flow |
-| [docs/en/DECISIONS.md](docs/en/DECISIONS.md) | ADRs — why native XPU and not IPEX, why OpenVINO is off by default, etc. |
-| [docs/en/API.md](docs/en/API.md) | CLI flags + REST API (`/sdapi/v1/*`) reference |
-| [docs/en/BENCHMARKS.md](docs/en/BENCHMARKS.md) | Benchmark methodology and results log |
-| [docs/en/ROADMAP.md](docs/en/ROADMAP.md) | Gap analysis, known issues, prioritized backlog (derived from STATE.md) |
-| [docs/en/TESTING.md](docs/en/TESTING.md) | Quality gates and how to run them locally (derived from QUALITY.md) |
+| `CIVITAI_API_KEY` | Automatically used by Civitai search, model detail, and download endpoints/tools when omitted |
+| `HF_TOKEN` | Automatically used by HuggingFace Hub search, file listing, and downloads when omitted |
+| `ARC_FORGE_API_TOKEN` | Enables Bearer / `X-API-Key` / `?token=` protection on `/api/*`, `/v1/*`, `/gallery/api/*`, and `/mcp` (also `--api-token`) |
 
-Two documents stay at the repository root, in pt-BR only, as the project's live working notes (not mirrored — the docs above are periodic restatements of them, not replacements):
+---
 
-| Doc | Content |
+## Supported Models & Directory Layout
+
+Model recipes and auto-step detection live in [`models/recipes.toml`](models/recipes.toml) and [`backend/models_registry.py`](backend/models_registry.py):
+
+| Architecture | Location | Notes |
+|---|---|---|
+| **SD 1.5** | `models/Stable-diffusion/` | Standard checkpoints & single-file weights |
+| **SDXL / Turbo / Lightning** | `models/Stable-diffusion/` | Automatic distilled step detection (4–8 steps vs 25) |
+| **FLUX.1-dev / FLUX.1-schnell** | `models/Stable-diffusion/` + `models/shared/` | Standard & Schnell recipes, GGUF support |
+| **Chroma** | `models/Stable-diffusion/` + `models/shared/` | DiT architecture with shared text encoders |
+| **SD 3 / SD 3.5** | `models/Stable-diffusion/` + `models/shared/` | Medium / Large checkpoints |
+| **Z-Image / Z-Image Turbo** | `models/Stable-diffusion/` + `models/shared/` | Distilled and base recipes |
+| **MOSS-Image** | `models/Stable-diffusion/` + `models/shared/` | 5B DiT + Qwen3.5-9B + FLUX.2 VAE + regional layout boxes |
+| **Generic Diffusers** | `models/Stable-diffusion/` | HuggingFace Diffusers pipeline directories |
+
+```text
+models/
+├── Stable-diffusion/   # Checkpoints, single-file DiTs, GGUF, Diffusers folders
+├── Lora/               # LoRA, LoCon, DoRA weights
+├── ESRGAN/             # Neural upscalers (ESRGAN, SwinIR, etc.)
+├── VAE/                # Standalone VAE weights
+├── unet/               # Standalone UNet / DiT weights (HF downloads)
+├── clip/               # Standalone text encoders (HF downloads)
+├── shared/             # Shared encoders & VAEs (T5-XXL, CLIP-L, Qwen3-4B, Qwen3.5-9B, FLUX VAE)
+└── recipes.toml        # Model architecture profiles & default sampler/step recipes
+```
+
+---
+
+## Intel Arc Hardware Support
+
+| GPU | VRAM | Intended Execution Profile |
+|---|---|---|
+| **Arc B580** | 12 GB | High-speed resident mode; pinned-CPU block offload for large DiT models |
+| **Arc B570** | 10 GB | Balanced resident / block-offload mode |
+| **Arc A770** | 16 GB / 8 GB | 16 GB resident for most pipelines; 8 GB uses dynamic block offload |
+| **Arc A750 / A580** | 8 GB | Dynamic CPU-pinned block offload + chunked SDPA `<4 GB` safety guard |
+| **Arc A380** | 6 GB | Aggressive block offload + tiled VAE/diffusion for tight VRAM |
+| **Core Ultra (iGPU)** | Shared | Shared system memory fallback (`XPU` unified memory profile) |
+
+> [!NOTE]
+> **Validation Honesty:** Only **Intel Arc B580 (12 GB)** has recorded physical GPU benchmark runs (SD 1.5 NHWC / SDXL). End-to-end validation of the v2.2 Rust Gateway + MCP Engine + Python XPU worker across Flux, SD 3.5, Z-Image, MOSS-Image, and other Arc SKUs on physical hardware is pending.
+
+---
+
+## API Overview & Testing
+
+### Key Gateway & Worker Endpoints
+
+| Endpoint | Purpose |
 |---|---|
-| [STATE.md](STATE.md) | Current state, prioritized backlog, blockers — dated session log (pt-BR) |
-| [QUALITY.md](QUALITY.md) | Quality gates for every change (pt-BR) |
-| [XPU_JOURNAL.md](XPU_JOURNAL.md) | Dated engineering-learning entries (English) |
+| `POST /mcp` | Native MCP JSON-RPC 2.0 Streamable HTTP endpoint (42 tools, resources, prompts) |
+| `POST /api/v1/jobs`, `GET /api/v1/jobs`, `GET /api/v1/jobs/events` | Unified async FIFO job queue and live SSE event stream |
+| `GET /api/v1/presets`, `POST /api/v1/presets`, `DELETE /api/v1/presets/{name}` | Built-in and persisted generation presets |
+| `POST /api/v1/generate`, `POST /api/v1/upscale`, `POST /api/v1/interrupt` | Direct generation, Spandrel/Lanczos upscale, and safe interruption |
+| `POST /api/v1/models/load`, `POST /api/v1/models/unload`, `GET /api/v1/models/downloads` | Model lifecycle and Python dependency download tracking |
+| `POST /v1/images/generations` | OpenAI Images API-compatible endpoint |
+| `GET /api/v1/civitai/*`, `POST /api/v1/civitai/*` | Allowlisted Civitai search, model detail, resumable download, and cancel |
+| `GET /api/v1/hf/*`, `POST /api/v1/hf/*` | HuggingFace Hub search, file listing, resumable download, and cancel |
+| `GET /gallery/api/images`, `/gallery/thumbs/{path}`, `/gallery/files/{path}` | Cached PNG metadata gallery and thumbnails |
 
-## Roadmap
+### Local Testing & CI
 
-Sourced from STATE.md's own backlog, in the order it lists them:
+Automated CI ([`.github/workflows/tests.yml`](.github/workflows/tests.yml)) runs Python tests, Rust tests, JS syntax checks, and `pip-audit` on every push and pull request:
 
-1. Commit the 27 files of uncommitted WIP that predate this snapshot (deletions of the old `modules/intel/*`/`modules/xpu_specific.py` integration in favor of `backend/xpu/`) — work-loss risk until this lands.
-2. Fix the OpenVINO path: text-encoder wrapper, SDXL `time_ids`, add a compiled-kernel `CACHE_DIR`; add a smoke test.
-3. NNCF INT8 weight compression for the UNet on the OpenVINO path (currently zero NNCF code in the repo).
-4. An OpenAI-style `/v1/images/generations` endpoint over the existing queue (today only `/sdapi/v1/txt2img` exists).
-5. Decide the fate of `backend/xpu/deep_cache.py`: reimplement with deep low-resolution blocks, or delete it and its tests — it is currently dead code, deliberately disabled (see ADR-008).
-6. Fill in a formal benchmark baseline in `docs/en/BENCHMARKS.md` (B580, SD1.5 + SDXL) — the table is currently empty.
-7. Pin `openvino`, `optimum-intel`, and `torch` versions; evaluate bumping `Pillow` off of the current `9.5.0` (has known CVEs).
+```bash
+python -m pytest tests/ -m "not e2e" -q
+cd rust-ui && cargo test && cargo build --release
+node --check rust-ui/web/app.js
+```
 
-Two decisions are explicitly still open (see [docs/en/DECISIONS.md](docs/en/DECISIONS.md), "Pending decisions"): whether to bridge to `stable-diffusion.cpp` for GGUF/low-VRAM inference instead of staying pure-PyTorch, and whether to wire `vae_cache` into live-preview (its one plausible real-hit scenario) or remove it.
+---
 
-See [docs/en/ROADMAP.md](docs/en/ROADMAP.md) for the fuller version of this backlog, including the gap-analysis table it is sourced from.
+## Documentation, Contributing & Security
 
-## Contributing, security, and conduct
+- [MCP Engine Reference](docs/MCP.md)
+- [Documentation Index](docs/README.md)
+- [Project Status](STATE.md)
+- [Code Quality Standards](QUALITY.md)
+- [Contributing Guide](CONTRIBUTING.md)
+- [Security Policy](SECURITY.md)
+- [Changelog](CHANGELOG.md)
 
-- Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a PR — it restates QUALITY.md's gates for outside contributors.
-- Found a vulnerability? See [SECURITY.md](SECURITY.md) for how to report it privately.
-- This project follows the [Code of Conduct](CODE_OF_CONDUCT.md).
+## License & Technology Stack
 
-## License
+Arc-Forge is licensed under the **GNU Affero General Public License v3.0** — see [`LICENSE.txt`](LICENSE.txt).
 
-AGPL-3.0, same as upstream Forge — see [LICENSE.txt](LICENSE.txt). (The file is named `LICENSE.txt` rather than `LICENSE`; GitHub still detects it correctly.)
-
-## Credits
-
-- [lllyasviel](https://github.com/lllyasviel) — original Stable Diffusion WebUI Forge
-- [AUTOMATIC1111](https://github.com/AUTOMATIC1111) — original Stable Diffusion WebUI
-- [FellypeMelo](https://github.com/FellypeMelo) — Arc-Forge's Intel Arc/XPU work (this fork)
-
-Note: [CODEOWNERS](CODEOWNERS) currently still lists only the upstream maintainer (`* @lllyasviel`) inherited from the parent project; it has not been updated to route this fork's own PRs. See CONTRIBUTING.md.
+Powered by **Intel PyTorch XPU**, **Rust (Axum / Tokio)**, **Model Context Protocol (MCP)**, **HuggingFace Diffusers**, and **Spandrel**.

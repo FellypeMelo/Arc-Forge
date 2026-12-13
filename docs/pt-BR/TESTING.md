@@ -2,35 +2,30 @@
 
 # TESTES & QUALITY GATES — Arc-Forge
 
-Este documento é derivado do [QUALITY.md](../../QUALITY.md), o checklist de quality gates do projeto (na raiz do repositório). O QUALITY.md é a versão autoritativa; este é o mesmo conteúdo reorganizado na árvore bilíngue de docs, com instruções de execução.
-
-Nenhum merge/entrega sem passar TODOS os gates. Sem exceção silenciosa — exceção só documentada em [ROADMAP.md](ROADMAP.md) (que espelha o STATE.md).
-
-**Nota de honestidade:** nenhum dos gates abaixo é verificado por máquina. Não existe pipeline de CI neste repositório — o Forge original deletou o diretório `.github/` inteiro (workflows, issue templates, PR template) em 2024, e este fork ainda não o restaurou. Todo gate é hoje auto-verificado por quem faz a mudança, manualmente, antes do merge.
+Derivado de [QUALITY.md](../../QUALITY.md). A CI automatizada roda via [`.github/workflows/tests.yml`](../../.github/workflows/tests.yml) em todo push e pull request para `main`.
 
 ## Gates
 
-1. **Testes verdes.** `python -m pytest tests/ -x -q` sem falha. Testes XPU usam mocks — rodam sem GPU. Não deixar artefatos (ex.: diretório `MagicMock/` na raiz = mock mal configurado, corrigir o teste).
-2. **Bench sem regressão >5%.** it/s e VRAM pico vs última linha de [BENCHMARKS.md](BENCHMARKS.md) no mesmo cenário (gpu+modelo+resolução+steps). Regrediu >5%: reverter ou justificar por escrito em [DECISIONS.md](DECISIONS.md).
-3. **Zero warnings novos.** Log de startup + 1 geração limpa: nenhum warning/traceback novo vs baseline. Warnings pré-existentes documentados, não ampliados.
-4. **Docs atualizados.** Mudou comportamento/interface/arquitetura → atualizar [ARCHITECTURE.md](ARCHITECTURE.md), [API.md](API.md) ou [DECISIONS.md](DECISIONS.md) no MESMO changeset.
-5. **STATE.md atualizado.** Toda sessão de trabalho termina com STATE.md (raiz) refletindo estado real, backlog e bloqueios. (O [ROADMAP.md](ROADMAP.md) desta árvore de docs é uma reorganização periódica, não substitui manter o STATE.md em si atualizado.)
-6. **Funcional em 8GB VRAM.** Cenário mínimo suportado: Arc A750/A580 (8GB). SDXL 1024x1024 com tiled VAE deve completar sem OOM em modo low-vram. Feature que só funciona em 12GB+ precisa fallback ou gate explícito.
+1. **Testes verdes.** `python -m pytest tests/ -m "not e2e" -q` e `cd rust-ui && cargo test` passam sem falhas e sem artefatos vazados (ex.: diretório `MagicMock/` na raiz).
+2. **Sintaxe JS da Web UI limpa.** `node --check rust-ui/web/app.js` retorna código `0`.
+3. **Bench sem regressão >5%.** Comparar `it/s` e VRAM pico contra a linha correspondente em [BENCHMARKS.md](BENCHMARKS.md) (mesma GPU + modelo + resolução + steps). Regressão >5% deve ser revertida ou justificada em [DECISIONS.md](DECISIONS.md).
+4. **Zero warnings novos.** Startup limpo + geração sem warnings ou tracebacks novos.
+5. **Docs atualizados.** Mudanças em comportamento, APIs HTTP/MCP ou arquitetura atualizam `README*`, `docs/pt-BR/*`, `docs/en/*`, `docs/MCP.md` e `STATE.md` no mesmo PR.
+6. **Funcional em 8GB VRAM.** Cenário mínimo suportado: Arc A750/A580 (8GB). SDXL 1024×1024 deve completar sem OOM via isolamento de estágios e tiled VAE.
 
-## Como verificar (rápido)
+## Verificação Rápida
 
 ```bash
-# 1. Testes
-python -m pytest tests/ -q
+# 1. Testes Python (rodam sem GPU física)
+python -m pytest tests/ -m "not e2e" -q
 
-# 2. Lint JS (UI)
-npm run lint
+# 2. Testes e build release do Gateway Rust + Motor MCP
+cd rust-ui && cargo test && cargo build --release
 
-# 3. Geração smoke (manual, GPU real)
-#    txt2img 512x512/20 steps SD1.5 + 1024x1024 SDXL tiled VAE
-#    conferir: sem traceback, it/s anotado em docs/pt-BR/BENCHMARKS.md (e docs/en/BENCHMARKS.md)
+# 3. Checagem de sintaxe JS da Web UI
+node --check rust-ui/web/app.js
 ```
 
-## Regra de ouro
+## Regra de Ouro
 
-Mudança em `backend/xpu/`, `backend/attention.py`, `backend/memory_management.py` ou `backend/openvino.py` = obrigatório bench (gate 2) + smoke em hardware real antes de considerar pronto. Mock não prova performance.
+Mudanças em `backend/xpu/`, `backend/attention.py`, `backend/memory_management.py` ou `backend/openvino.py` exigem benchmark (Gate 3) + smoke test em hardware Intel Arc real antes de reivindicar validação em GPU. Mocks validam lógica de host, não throughput em silício.

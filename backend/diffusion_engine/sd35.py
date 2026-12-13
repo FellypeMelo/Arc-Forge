@@ -11,7 +11,7 @@ from backend.args import dynamic_args
 from backend import memory_management
 from backend.modules.k_prediction import PredictionDiscreteFlow
 
-from modules.shared import opts
+from backend.config import opts
 
 
 ##  patch SD3 Class in huggingface_guess.model_list

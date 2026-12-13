@@ -1,61 +1,44 @@
 [🇬🇧 English](../en/API.md) | 🇧🇷 Português
 
-# API — Arc-Forge
+# API — Arc-Forge (v2.2)
 
-Interface atual: UI Gradio + API REST A1111-style. **Não existe** endpoint OpenAI-compatible (`/v1/images/generations`) — é gap planejado (ver [STATE.md](../../STATE.md)).
+Interface atual: **Gateway Web Rust (`arc-forge-ui`, porta 7860) + Motor Python XPU Headless (`server.py`, porta 7861) + Motor MCP Nativo (`/mcp` e `--mcp-stdio`)**. Zero Gradio.
 
 ## Como sobe
 
-- `webui-user.bat` / `webui.sh` → `launch.py` → `webui.py`.
-- UI Gradio: porta 7860 (default).
-- API REST: só com flag `--api` (montada no mesmo app FastAPI). `--nowebui` = API pura na porta 7861.
-- Auth: só se credenciais de API configuradas (`--api-auth`).
+- `./arc-forge.sh` / `arc-forge.bat` → compila/executa `arc-forge-ui` na porta `7860`, que supervisiona o worker Python (`server.py`) na porta `7861`.
+- `--no-spawn` → inicia o Gateway Rust sem subir worker Python local.
+- `--api-token <TOKEN>` (ou `ARC_FORGE_API_TOKEN`) → exige `Authorization: Bearer <TOKEN>`, `X-API-Key: <TOKEN>` ou `?token=<TOKEN>` em `/api/*`, `/v1/*`, `/gallery/api/*` e `/mcp`.
 
-## CLI (flags relevantes p/ Arc)
+## Endpoints do Gateway Rust (`:7860`)
 
-| Flag | Efeito |
-|---|---|
-| `--skip-torch-cuda-test` | obrigatório em XPU (sem CUDA) |
-| `--always-low-vram` | força modo low-vram (8GB) |
-| `--nowebui` | API sem UI, porta 7861 |
-| `--api` | habilita /sdapi/v1 junto da UI |
+### Fila Assíncrona de Jobs & Sync ao Vivo
+- `POST /api/v1/jobs` — enfileira `{ kind: "generate" | "upscale", source?: "ui" | "mcp" | "api", payload }` (retorna `202 Accepted`).
+- `GET /api/v1/jobs` — lista jobs ativos e histórico recente (`outputs/.cache/jobs_history.jsonl`).
+- `GET /api/v1/jobs/{id}` · `POST /api/v1/jobs/{id}/cancel` · `DELETE /api/v1/jobs/completed`.
+- `GET /api/v1/jobs/events` — SSE ao vivo (`snapshot`, `job_queued`, `job_started`, `job_done`, `job_cancelled`, `job_error`).
 
-Instalação de torch XPU: `install-pytorch-xpu.bat` (stable ou nightly).
+### Presets
+- `GET /api/v1/presets` · `POST /api/v1/presets` · `DELETE /api/v1/presets/{name}` (persistência em `outputs/.presets.json` + 4 presets built-in).
 
-## Endpoints (`modules/api/api.py:235-273`, prefixo `/sdapi/v1`)
+### Galeria
+- `GET /gallery/api/images?q=&page=&limit=` · `DELETE /gallery/api/images/{*path}`
+- `GET /gallery/thumbs/{*path}` · `GET /gallery/files/{*path}`
 
-### Geração
-- `POST /sdapi/v1/txt2img` — principal. JSON: prompt, negative_prompt, steps, width, height, sampler_name, cfg_scale, seed…
-- `POST /sdapi/v1/img2img`
-- `POST /sdapi/v1/extra-single-image`, `POST /sdapi/v1/extra-batch-images` — upscale/pós
+### Civitai & HuggingFace Hub
+- `GET /api/v1/civitai/models` (`source`, `query`, `types`, `base_models`, `tag`, `sort`, `page`, `limit`, `nsfw`) · `GET /api/v1/civitai/models/{id}`
+- `POST /api/v1/civitai/download` · `GET /api/v1/civitai/downloads` · `POST /api/v1/civitai/downloads/{id}/cancel`
+- `GET /api/v1/hf/models` · `GET /api/v1/hf/files` · `POST /api/v1/hf/download` · `GET /api/v1/hf/downloads` · `POST /api/v1/hf/downloads/{id}/cancel`
 
-### Controle
-- `GET /sdapi/v1/progress` · `POST /interrogate` · `POST /interrupt` · `POST /skip`
-- `GET|POST /sdapi/v1/options` — inclui opções Arc (`arc_*`, `openvino_enable`)
-- `POST /unload-checkpoint` · `POST /reload-checkpoint`
-- `GET /sdapi/v1/memory`
+### Worker & MCP
+- `GET /api/v1/worker/status` · `POST /api/v1/worker/restart`
+- `POST /mcp` (Streamable HTTP JSON-RPC 2.0; ver [MCP.md](../MCP.md)).
 
-### Catálogo (GET)
-`/cmd-flags` `/samplers` `/schedulers` `/upscalers` `/latent-upscale-modes` `/sd-models` `/sd-modules` `/hypernetworks` `/face-restorers` `/realesrgan-models` `/prompt-styles` `/embeddings` `/scripts` `/script-info` `/extensions`
+## Endpoints do Worker Python XPU (`:7861`, com proxy em `:7860`)
 
-### Admin
-- `POST /refresh-embeddings` `/refresh-checkpoints` `/refresh-vae`
-- `POST /create/embedding` `/create/hypernetwork`
-- `POST /server-kill` `/server-restart` `/server-stop` (gated por flag)
-
-## Exemplo mínimo
-
-```bash
-curl -s http://127.0.0.1:7860/sdapi/v1/txt2img \
-  -H "Content-Type: application/json" \
-  -d '{"prompt":"a red fox, forest","steps":20,"width":512,"height":512}' \
-  | python -c "import sys,json,base64;d=json.load(sys.stdin);open('out.png','wb').write(base64.b64decode(d['images'][0]))"
-```
-
-## Opções Arc via API
-
-`POST /sdapi/v1/options` aceita: `arc_precision_mode` ("Auto (FP16)" | "FP8 (Turbo)"), `arc_memory_headroom` (MB), `arc_enable_native_attention` (bool), `arc_vae_caching` (bool), `arc_channels_last` (bool), `openvino_enable` (bool, requer reload do checkpoint).
-
-## Futuro planejado (não implementado)
-
-- `POST /v1/images/generations` estilo OpenAI (`prompt`, `n`, `size`, `response_format: b64_json`) → adapter fino sobre `text2imgapi`. Ver backlog em [STATE.md](../../STATE.md).
+- `GET /api/v1/health` · `GET /api/v1/memory` · `POST /api/v1/plan`
+- `GET /api/v1/models` · `GET /api/v1/recipes` · `GET /api/v1/loras` · `GET /api/v1/upscalers`
+- `POST /api/v1/models/load` · `POST /api/v1/models/unload` · `POST /api/v1/models/download` · `GET /api/v1/models/downloads`
+- `POST /api/v1/generate` · `POST /api/v1/upscale` · `POST /api/v1/interrupt`
+- `POST /v1/images/generations` (compatível com OpenAI Images API)
+- `GET /api/v1/events` (SSE de progresso/preview TAESD) · `WS /api/v1/ws`

@@ -20,12 +20,13 @@ def functional_dequantize_4bit(weight):
 
     weight_original_device = weight.device
 
-    if weight_original_device.type != 'cuda':
-        weight = weight.cuda()
+    target_device = memory_management.get_torch_device()
+    if weight_original_device != target_device:
+        weight = weight.to(device=target_device)
 
     weight = dequantize_4bit(weight, quant_state=weight.quant_state, blocksize=weight.blocksize, quant_type=weight.quant_type)
 
-    if weight_original_device.type != 'cuda':
+    if weight_original_device != target_device:
         weight = weight.to(device=weight_original_device)
 
     return weight
@@ -69,7 +70,7 @@ class ForgeParams4bit(Params4bit):
 
     def to(self, *args, **kwargs):
         device, dtype, non_blocking, convert_to_format = torch._C._nn._parse_to(*args, **kwargs)
-        if device is not None and device.type == "cuda" and not self.bnb_quantized:
+        if device is not None and device.type == "xpu" and not self.bnb_quantized:
             return self._quantize(device)
         else:
             return ForgeParams4bit(
@@ -163,9 +164,10 @@ class ForgeLoader4Bit(torch.nn.Module):
             quant_storage=self.weight.quant_storage,
             bnb_quantized=False
         )
-        if weight_original_device.type == 'cuda':
+        target_device = memory_management.get_torch_device()
+        if weight_original_device == target_device:
             weight = weight.to(weight_original_device)
         else:
-            weight = weight.cuda().to(weight_original_device)
+            weight = weight.to(target_device).to(weight_original_device)
         self.weight = weight
         return self

@@ -1,7 +1,9 @@
 """
 Arc-Forge Memory Management
 ===========================
-XPU memory utilities for Intel Arc GPUs
+XPU memory utilities for Intel Arc GPUs.
+Uses torch.xpu.mem_get_info() when available so system-wide allocations
+(desktop, Level-Zero driver, other processes) are accounted for honestly.
 """
 
 import torch
@@ -12,91 +14,84 @@ from .device import is_xpu_available
 
 def get_free_memory(
     device: Optional[torch.device] = None,
-    torch_free_too: bool = False
+    torch_free_too: bool = False,
 ) -> int | Tuple[int, int]:
-    """
-    Get free XPU memory in bytes.
-    
-    Args:
-        device: XPU device (default: current device)
-        torch_free_too: If True, returns tuple of (total_free, torch_free)
-        
-    Returns:
-        Free memory in bytes, or tuple if torch_free_too=True
-    """
+    """Get free XPU memory in bytes (or (total_free, torch_pool_free))."""
     if not is_xpu_available():
         return (0, 0) if torch_free_too else 0
-    
+
     try:
         if device is None:
             device = torch.device("xpu", torch.xpu.current_device())
-        
+
         stats = torch.xpu.memory_stats(device)
-        mem_active = stats.get('active_bytes.all.current', 0)
-        mem_reserved = stats.get('reserved_bytes.all.current', 0)
-        
-        # Free memory within PyTorch's reserved pool
-        mem_free_torch = mem_reserved - mem_active
-        
-        # Total device memory minus reserved
+        mem_active = stats.get("active_bytes.all.current", 0)
+        mem_reserved = stats.get("reserved_bytes.all.current", 0)
+        mem_free_torch = max(0, mem_reserved - mem_active)
+
+        if hasattr(torch.xpu, "mem_get_info"):
+            try:
+                driver_free, _ = torch.xpu.mem_get_info(device)
+                mem_free_total = int(driver_free) + mem_free_torch
+                return (mem_free_total, mem_free_torch) if torch_free_too else mem_free_total
+            except Exception:
+                pass
+
         total_memory = torch.xpu.get_device_properties(device).total_memory
-        mem_free_xpu = total_memory - mem_reserved
-        
-        # Total free = unreserved + free within reserved
+        mem_free_xpu = max(0, total_memory - mem_reserved)
         mem_free_total = mem_free_xpu + mem_free_torch
-        
+
         if torch_free_too:
             return (mem_free_total, mem_free_torch)
         return mem_free_total
-        
+
     except Exception:
         return (0, 0) if torch_free_too else 0
 
 
 def get_memory_stats(device: Optional[torch.device] = None) -> dict:
-    """
-    Get detailed XPU memory statistics.
-    
-    Args:
-        device: XPU device (default: current device)
-        
-    Returns:
-        Dictionary with memory statistics
-    """
+    """Get detailed XPU memory statistics (in MB)."""
     if not is_xpu_available():
         return {"available": False}
-    
+
     try:
         if device is None:
             device = torch.device("xpu", torch.xpu.current_device())
-        
+
         props = torch.xpu.get_device_properties(device)
         stats = torch.xpu.memory_stats(device)
-        
-        total = props.total_memory
-        reserved = stats.get('reserved_bytes.all.current', 0)
-        active = stats.get('active_bytes.all.current', 0)
-        free = total - reserved
-        
+
+        total = int(props.total_memory)
+        reserved = int(stats.get("reserved_bytes.all.current", 0))
+        active = int(stats.get("active_bytes.all.current", 0))
+        driver_free = None
+        if hasattr(torch.xpu, "mem_get_info"):
+            try:
+                driver_free, driver_total = torch.xpu.mem_get_info(device)
+                if driver_total:
+                    total = int(driver_total)
+            except Exception:
+                driver_free = None
+
+        free = int(driver_free) if driver_free is not None else max(0, total - reserved)
+        used = max(0, total - free)
+
         return {
             "available": True,
             "total_mb": round(total / (1024**2), 2),
             "reserved_mb": round(reserved / (1024**2), 2),
             "active_mb": round(active / (1024**2), 2),
             "free_mb": round(free / (1024**2), 2),
-            "utilization_percent": round((active / total) * 100, 1) if total > 0 else 0,
+            "used_mb": round(used / (1024**2), 2),
+            "utilization_percent": round((used / total) * 100, 1) if total > 0 else 0.0,
         }
-        
+
     except Exception as e:
         return {"available": False, "error": str(e)}
 
 
 def empty_cache() -> None:
-    """
-    Clear XPU memory cache.
-    
-    Call this after operations to free unused memory.
-    """
+    """Clear XPU memory cache."""
     if is_xpu_available():
         try:
             torch.xpu.empty_cache()
@@ -105,14 +100,7 @@ def empty_cache() -> None:
 
 
 def synchronize(device: Optional[torch.device] = None) -> None:
-    """
-    Synchronize XPU device.
-    
-    Waits for all operations on the device to complete.
-    
-    Args:
-        device: XPU device (default: current device)
-    """
+    """Synchronize XPU device."""
     if is_xpu_available():
         try:
             if device is None:

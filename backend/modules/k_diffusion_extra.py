@@ -1,4 +1,4 @@
-# Only include samplers that are not already in A1111
+# Extra K-Diffusion samplers for Arc-Forge
 
 import torch
 

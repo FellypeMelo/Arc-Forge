@@ -55,12 +55,11 @@ def test_generic_model_falls_back_to_children():
 
 
 def test_unet_and_block_manager_agree_on_block_count_via_shared_registry():
-    # Regression guard for the DRY fix: block_manager.py and deep_cache.py must
-    # both resolve blocks through this single module, not their own copies.
-    from backend.xpu import block_manager, deep_cache
+    # Regression guard for the DRY fix: block_manager.py must resolve blocks
+    # through this single module, not its own copy.
+    from backend.xpu import block_manager
 
     assert block_manager.get_execution_blocks is get_execution_blocks
-    assert deep_cache.get_high_resolution_blocks is get_high_resolution_blocks
 
 
 def test_high_resolution_blocks_named_for_unet():
@@ -79,3 +78,31 @@ def test_high_resolution_blocks_empty_for_mmdit():
 def test_high_resolution_blocks_empty_for_generic_model():
     model = FakeGenericModel()
     assert get_high_resolution_blocks(model, count=4) == []
+
+
+def test_flux_and_single_stream_dit_block_detection():
+    from backend.xpu.architecture import detect_model_family
+
+    class FakeFlux(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.img_in = nn.Linear(1, 1)
+            self.txt_in = nn.Linear(1, 1)
+            self.double_blocks = nn.ModuleList([nn.Linear(1, 1) for _ in range(2)])
+            self.single_blocks = nn.ModuleList([nn.Linear(1, 1) for _ in range(3)])
+            self.final_layer = nn.Linear(1, 1)
+
+    class FakeDiT(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.x_embedder = nn.Linear(1, 1)
+            self.layers = nn.ModuleList([nn.Linear(1, 1) for _ in range(4)])
+            self.final_layer = nn.Linear(1, 1)
+
+    flux = FakeFlux()
+    assert detect_model_family(flux) == "flux"
+    assert len(get_execution_blocks(flux)) == 2 + 2 + 3 + 1
+
+    dit = FakeDiT()
+    assert detect_model_family(dit) == "dit"
+    assert len(get_execution_blocks(dit)) == 1 + 4 + 1

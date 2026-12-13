@@ -1,3 +1,4 @@
+import inspect
 import gguf
 import torch
 import os
@@ -5,6 +6,10 @@ import json
 import safetensors.torch
 import backend.misc.checkpoint_pickle
 from backend.operations_gguf import ParameterGGUF
+
+_TORCH_LOAD_PARAMS = inspect.signature(torch.load).parameters
+_TORCH_LOAD_HAS_WEIGHTS_ONLY = "weights_only" in _TORCH_LOAD_PARAMS
+_TORCH_LOAD_HAS_MMAP = "mmap" in _TORCH_LOAD_PARAMS
 
 
 def read_arbitrary_config(directory):
@@ -30,12 +35,18 @@ def load_torch_file(ckpt, safe_load=False, device=None):
         for tensor in reader.tensors:
             sd[str(tensor.name)] = ParameterGGUF(tensor)
     else:
+        if safe_load and not _TORCH_LOAD_HAS_WEIGHTS_ONLY:
+            print("Warning torch.load doesn't support weights_only on this pytorch version, loading unsafely.")
+            safe_load = False
         if safe_load:
-            if not 'weights_only' in torch.load.__code__.co_varnames:
-                print("Warning torch.load doesn't support weights_only on this pytorch version, loading unsafely.")
-                safe_load = False
-        if safe_load:
-            pl_sd = torch.load(ckpt, map_location=device, weights_only=True)
+            load_kwargs = {"map_location": device, "weights_only": True}
+            if _TORCH_LOAD_HAS_MMAP:
+                load_kwargs["mmap"] = True
+            try:
+                pl_sd = torch.load(ckpt, **load_kwargs)
+            except (RuntimeError, TypeError):
+                load_kwargs.pop("mmap", None)
+                pl_sd = torch.load(ckpt, **load_kwargs)
         else:
             pl_sd = torch.load(ckpt, map_location=device, pickle_module=backend.misc.checkpoint_pickle)
         if "global_step" in pl_sd:
@@ -102,9 +113,7 @@ def tensor2parameter(x):
 
 
 def fp16_fix(x):
-    # An interesting trick to avoid fp16 overflow
-    # Source: https://github.com/lllyasviel/stable-diffusion-webui-forge/issues/1114
-    # Related: https://github.com/comfyanonymous/ComfyUI/blob/f1d6cef71c70719cc3ed45a2455a4e5ac910cd5e/comfy/ldm/flux/layers.py#L180
+    # Clamp fp16 tensors to prevent numerical overflow during attention/MLP passes.
 
     if x.dtype in [torch.float16]:
         return x.clip(-32768.0, 32768.0)

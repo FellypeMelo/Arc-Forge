@@ -58,9 +58,6 @@ def weights_manual_cast(layer, x, skip_weight_dtype=False, skip_bias_dtype=False
     weight, bias, signal = None, None, None
     non_blocking = True
 
-    if getattr(x.device, 'type', None) == 'mps':
-        non_blocking = False
-
     target_dtype = x.dtype
     target_device = x.device
 

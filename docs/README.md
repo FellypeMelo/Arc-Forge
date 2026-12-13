@@ -1,37 +1,35 @@
-# Arc-Forge internal documentation / Documentação interna
+# Arc-Forge Internal Documentation / Documentação Interna
 
-This directory holds Arc-Forge's own internal engineering documentation, mirrored in two languages with the same filenames, structure, and section order in both trees.
+This directory holds Arc-Forge's bilingual engineering documentation, mirrored in English and Portuguese with matching structure.
 
-Este diretório contém a documentação de engenharia própria do Arc-Forge, espelhada em dois idiomas, com os mesmos nomes de arquivo, estrutura e ordem de seções nas duas árvores.
+Este diretório contém a documentação de engenharia bilíngue do Arc-Forge, espelhada em inglês e português com estrutura equivalente.
+
+- [MCP.md](MCP.md) — Native Rust MCP Engine reference (42 tools, resources, prompts, HTTP & stdio transports).
 
 ## 🇬🇧 [docs/en/](en/)
 
 | Doc | Content |
 |---|---|
-| [ARCHITECTURE.md](en/ARCHITECTURE.md) | System architecture, layers, and the txt2img data flow |
-| [API.md](en/API.md) | CLI flags and the `/sdapi/v1/*` REST API reference |
-| [BENCHMARKS.md](en/BENCHMARKS.md) | Benchmark methodology and the results log |
-| [DECISIONS.md](en/DECISIONS.md) | ADR-001..ADR-011, plus pending decisions P-1..P-6 |
-| [ROADMAP.md](en/ROADMAP.md) | Gap analysis, known issues, and prioritized backlog (derived from STATE.md) |
-| [TESTING.md](en/TESTING.md) | Quality gates and how to run them locally (derived from QUALITY.md) |
+| [ARCHITECTURE.md](en/ARCHITECTURE.md) | System architecture, Rust Gateway, MCP Engine, and Python XPU runtime |
+| [API.md](en/API.md) | Gateway, Job Queue, Presets, Civitai/HF, MCP, and Python XPU REST APIs |
+| [BENCHMARKS.md](en/BENCHMARKS.md) | Benchmark methodology and recorded GPU results |
+| [DECISIONS.md](en/DECISIONS.md) | Architectural Decision Records (ADR-001..ADR-017) |
+| [ROADMAP.md](en/ROADMAP.md) | Completed v2.2 milestones and pending hardware/engine items |
+| [TESTING.md](en/TESTING.md) | Quality gates, CI workflow, and local verification commands |
 
 ## 🇧🇷 [docs/pt-BR/](pt-BR/)
 
 | Doc | Conteúdo |
 |---|---|
-| [ARCHITECTURE.md](pt-BR/ARCHITECTURE.md) | Arquitetura do sistema, camadas e fluxo de dados do txt2img |
-| [API.md](pt-BR/API.md) | Flags de CLI e referência da API REST `/sdapi/v1/*` |
-| [BENCHMARKS.md](pt-BR/BENCHMARKS.md) | Metodologia de benchmark e log de resultados |
-| [DECISIONS.md](pt-BR/DECISIONS.md) | ADR-001..ADR-011, mais decisões pendentes P-1..P-6 |
-| [ROADMAP.md](pt-BR/ROADMAP.md) | Gap analysis, problemas conhecidos e backlog priorizado (derivado do STATE.md) |
-| [TESTING.md](pt-BR/TESTING.md) | Quality gates e como rodá-los localmente (derivado do QUALITY.md) |
+| [ARCHITECTURE.md](pt-BR/ARCHITECTURE.md) | Arquitetura do sistema, Gateway Rust, Motor MCP e runtime Python XPU |
+| [API.md](pt-BR/API.md) | Referência das APIs do Gateway, Fila, Presets, Civitai/HF, MCP e Worker XPU |
+| [BENCHMARKS.md](pt-BR/BENCHMARKS.md) | Metodologia de benchmark e resultados registrados em GPU |
+| [DECISIONS.md](pt-BR/DECISIONS.md) | Registros de Decisão Arquitetural (ADR-001..ADR-017) |
+| [ROADMAP.md](pt-BR/ROADMAP.md) | Marcos v2.2 concluídos e pendências de hardware/motor |
+| [TESTING.md](pt-BR/TESTING.md) | Quality gates, workflow de CI e comandos locais de verificação |
 
-## Not mirrored here / Não espelhados aqui
+## Root Engineering Docs / Documentos na Raiz
 
-Two living, dated engineering documents stay at the repository root, in pt-BR only, and are not duplicated into this tree — ROADMAP.md/TESTING.md above are periodic restatements of them, not replacements:
-
-Dois documentos vivos e datados de engenharia continuam na raiz do repositório, só em pt-BR, e não são duplicados nesta árvore — os ROADMAP.md/TESTING.md acima são reorganizações periódicas deles, não substitutos:
-
-- [STATE.md](../STATE.md) — current status, backlog, blockers / estado atual, backlog, bloqueios (pt-BR).
-- [QUALITY.md](../QUALITY.md) — quality gates for every change / quality gates para toda mudança (pt-BR).
-- [XPU_JOURNAL.md](../XPU_JOURNAL.md) — dated engineering-learning entries / entradas datadas de aprendizado de engenharia (English).
+- [STATE.md](../STATE.md) — current status, backlog, and hardware blockers (pt-BR).
+- [QUALITY.md](../QUALITY.md) — quality gates for every change (pt-BR).
+- [XPU_JOURNAL.md](../XPU_JOURNAL.md) — dated XPU engineering notes (English).

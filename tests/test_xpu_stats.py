@@ -38,4 +38,4 @@ def test_fragmentation_factor_zero_when_nothing_reserved(monkeypatch):
 def test_fragmentation_stats_unavailable_when_no_xpu(monkeypatch):
     monkeypatch.delattr(torch, "xpu", raising=False)
     result = stats.get_xpu_fragmentation_stats(torch.device("cpu"))
-    assert result == {"factor": 0.0, "reserved": 0, "active": 0}
+    assert result == {"factor": 0.0, "reserved_mb": 0.0, "active_mb": 0.0, "free_internal_mb": 0.0}

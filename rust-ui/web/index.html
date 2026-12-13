@@ -1,0 +1,627 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#070709" />
+  <title>Arc-Forge Studio</title>
+  <link rel="icon" type="image/svg+xml" href="/logo.svg" />
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body data-view="studio">
+  <svg class="sr-only" aria-hidden="true">
+    <defs>
+      <symbol id="ic-logo" viewBox="0 0 24 24"><path d="M12 3 4 7.5v9L12 21l8-4.5v-9L12 3z"/><path d="M12 12 20 7.5"/><path d="M12 12v9"/><path d="M12 12 4 7.5"/></symbol>
+      <symbol id="ic-download" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></symbol>
+      <symbol id="ic-gallery" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></symbol>
+      <symbol id="ic-book" viewBox="0 0 24 24"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></symbol>
+      <symbol id="ic-sliders" viewBox="0 0 24 24"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></symbol>
+      <symbol id="ic-image" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="1.5"/><path d="m21 15-4.5-4.5L7 20"/></symbol>
+      <symbol id="ic-edit" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></symbol>
+      <symbol id="ic-layout" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/><path d="M9 21V9"/></symbol>
+      <symbol id="ic-expand" viewBox="0 0 24 24"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></symbol>
+      <symbol id="ic-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></symbol>
+      <symbol id="ic-lock" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></symbol>
+      <symbol id="ic-undo" viewBox="0 0 24 24"><path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/></symbol>
+      <symbol id="ic-upload" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></symbol>
+      <symbol id="ic-layers" viewBox="0 0 24 24"><path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/></symbol>
+      <symbol id="ic-frame" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/></symbol>
+      <symbol id="ic-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></symbol>
+      <symbol id="ic-refresh" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></symbol>
+      <symbol id="ic-x" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></symbol>
+      <symbol id="ic-swap" viewBox="0 0 24 24"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></symbol>
+      <symbol id="ic-chev-l" viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></symbol>
+      <symbol id="ic-chev-r" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></symbol>
+      <symbol id="ic-check" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></symbol>
+      <symbol id="ic-sparkles" viewBox="0 0 24 24"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/></symbol>
+      <symbol id="ic-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></symbol>
+      <symbol id="ic-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></symbol>
+    </defs>
+  </svg>
+
+  <a class="skip-link" href="#studio-main">Skip to workspace</a>
+
+  <div class="ambient-bg" aria-hidden="true">
+    <div class="orb orb-1"></div>
+    <div class="orb orb-2"></div>
+    <div class="orb orb-3"></div>
+  </div>
+
+  <header class="topbar">
+    <div class="topbar-left">
+      <div class="brand" translate="no">
+        <span class="brand-mark" aria-hidden="true"><img src="/logo.svg" width="28" height="28" alt="" class="brand-logo" /></span>
+        <h1 class="brand-name">Arc-Forge</h1>
+      </div>
+      <div class="model-picker">
+        <select id="model-select" name="model" aria-label="Model"></select>
+        <button id="btn-setup-model" type="button" class="btn btn-secondary btn-sm hidden">
+          <svg class="ic ic-sm" aria-hidden="true"><use href="#ic-download"/></svg>
+          <span>Setup model</span>
+        </button>
+      </div>
+    </div>
+
+    <div id="nav-tabs" class="seg-group nav-tabs" role="tablist" aria-label="Workspace views">
+      <span class="seg-thumb" aria-hidden="true"></span>
+      <button id="nav-studio" type="button" class="seg-btn active" role="tab" aria-selected="true" data-view="studio">
+        <svg class="ic ic-sm" aria-hidden="true"><use href="#ic-sparkles"/></svg>
+        <span>Studio</span>
+      </button>
+      <button id="nav-styles" type="button" class="seg-btn" role="tab" aria-selected="false" data-view="styles">
+        <svg class="ic ic-sm" aria-hidden="true"><use href="#ic-layers"/></svg>
+        <span>Styles</span>
+        <span id="nav-lora-count" class="count-pill hidden">0</span>
+      </button>
+      <button id="nav-gallery" type="button" class="seg-btn" role="tab" aria-selected="false" data-view="gallery">
+        <svg class="ic ic-sm" aria-hidden="true"><use href="#ic-gallery"/></svg>
+        <span>Gallery</span>
+        <span id="gallery-count" class="count-pill">0</span>
+      </button>
+      <button id="nav-civitai" type="button" class="seg-btn" role="tab" aria-selected="false" data-view="civitai">
+        <svg class="ic ic-sm" aria-hidden="true"><use href="#ic-globe"/></svg>
+        <span>Civitai</span>
+      </button>
+    </div>
+
+    <div class="topbar-right">
+      <span id="agent-activity-pill" class="agent-pill hidden" aria-live="polite">Agent active</span>
+      <button id="btn-open-library" type="button" class="btn btn-ghost btn-sm" aria-haspopup="dialog" aria-controls="library-modal">
+        <svg class="ic" aria-hidden="true"><use href="#ic-book"/></svg>
+        <span>Library</span>
+      </button>
+      <button id="btn-status" type="button" class="status-pill" aria-expanded="false" aria-controls="popover-status">
+        <span id="status-dot" class="status-dot warn" aria-hidden="true"></span>
+        <span id="status-label">Connecting…</span>
+      </button>
+      <button id="btn-open-settings" type="button" class="btn btn-ghost btn-icon" aria-label="Advanced settings" aria-expanded="false" aria-controls="settings-drawer" title="Advanced settings">
+        <svg class="ic" aria-hidden="true"><use href="#ic-sliders"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <main id="studio-main" class="views-viewport">
+    <section id="view-studio" class="view-pane is-active" aria-label="Studio">
+      <div class="workspace">
+        <section id="stage-dropzone" class="stage" aria-label="Image canvas">
+          <div id="stage-empty" class="stage-empty">
+            <div class="empty-icon" aria-hidden="true"><img src="/logo.svg" width="44" height="44" alt="" class="empty-logo" /></div>
+            <p class="empty-title">Describe what you want to create, or drop an image to edit</p>
+            <div class="starter-row" aria-label="Starter ideas">
+              <button type="button" class="starter-pill" style="--i:0" data-prompt="Editorial portrait in soft window light, shallow depth of field, natural skin texture">Editorial portrait</button>
+              <button type="button" class="starter-pill" style="--i:1" data-prompt="Minimalist matte ceramic vase on warm oak table, morning sunlight, clean architectural interior">Ceramic vase study</button>
+              <button type="button" class="starter-pill" style="--i:2" data-prompt="Rainy neon alley at dusk, wet cobblestone reflections, 35mm film grain, moody atmosphere">Rainy neon alley</button>
+            </div>
+          </div>
+
+          <div id="stage-result" class="stage-result hidden">
+            <div class="result-frame"><img id="output-img" alt="Generated image" /></div>
+            <div id="stage-filmstrip" class="stage-filmstrip hidden" aria-label="Generated batch"></div>
+            <div id="stage-actions" class="stage-actions hidden">
+              <button id="btn-stage-edit" type="button" class="btn btn-secondary btn-sm">
+                <svg class="ic ic-sm" aria-hidden="true"><use href="#ic-edit"/></svg><span>Edit</span>
+              </button>
+              <button id="btn-stage-layout" type="button" class="btn btn-secondary btn-sm">
+                <svg class="ic ic-sm" aria-hidden="true"><use href="#ic-layout"/></svg><span>Layout</span>
+              </button>
+              <button id="btn-upscale-2x" type="button" class="btn btn-secondary btn-sm">
+                <svg class="ic ic-sm" aria-hidden="true"><use href="#ic-expand"/></svg><span>Upscale 2×</span>
+              </button>
+              <button id="btn-upscale-4x" type="button" class="btn btn-secondary btn-sm" aria-label="Upscale 4×">4×</button>
+              <a id="btn-download-out" class="btn btn-secondary btn-sm" download="arc-forge.png" href="#">
+                <svg class="ic ic-sm" aria-hidden="true"><use href="#ic-download"/></svg><span>Save</span>
+              </a>
+              <button id="btn-copy-prompt" type="button" class="btn btn-ghost btn-icon-sm" aria-label="Copy prompt" title="Copy prompt">
+                <svg class="ic ic-sm" aria-hidden="true"><use href="#ic-copy"/></svg>
+              </button>
+              <button id="btn-lock-seed" type="button" class="btn btn-ghost btn-icon-sm" aria-label="Keep this look" title="Keep this look (lock seed)">
+                <svg class="ic ic-sm" aria-hidden="true"><use href="#ic-lock"/></svg>
+              </button>
+              <span id="output-meta-summary" class="meta-text"></span>
+            </div>
+          </div>
+
+          <div id="stage-editor" class="stage-editor hidden">
+            <div class="editor-bar">
+              <div id="editor-mode-seg" class="seg-group" role="group" aria-label="Edit mode">
+                <span class="seg-thumb" aria-hidden="true"></span>
+                <button id="mode-inpaint" type="button" class="seg-btn active">Erase &amp; Redraw</button>
+                <button id="mode-moss" type="button" class="seg-btn">Layout Boxes</button>
+              </div>
+              <div id="inpaint-controls" class="editor-subcontrols">
+                <label class="inline-field"><span>Brush</span><input id="brush-size" type="range" min="6" max="96" value="28" aria-label="Brush size" /></label>
+                <label class="inline-field"><span>Change</span>
+                  <select id="denoise-preset" aria-label="Change intensity">
+                    <option value="0.35">Subtle</option>
+                    <option value="0.65" selected>Balanced</option>
+                    <option value="0.85">Major</option>
+                  </select>
+                </label>
+                <button id="btn-undo-canvas" type="button" class="btn btn-ghost btn-sm" title="Undo stroke (Ctrl+Z)">
+                  <svg class="ic ic-sm" aria-hidden="true"><use href="#ic-undo"/></svg><span>Undo</span>
+                </button>
+                <button id="btn-clear-canvas" type="button" class="btn btn-ghost btn-sm">Clear</button>
+              </div>
+              <div id="moss-controls" class="editor-subcontrols hidden">
+                <span class="editor-hint">Drag rectangles on the canvas to place items</span>
+                <button id="btn-clear-boxes" type="button" class="btn btn-ghost btn-sm">Clear boxes</button>
+              </div>
+              <div class="editor-right">
+                <button id="btn-editor-upload" type="button" class="btn btn-ghost btn-sm">
+                  <svg class="ic ic-sm" aria-hidden="true"><use href="#ic-upload"/></svg><span>Upload</span>
+                </button>
+                <input id="canvas-file" type="file" accept="image/*" class="sr-only" />
+                <button id="btn-done-editor" type="button" class="btn btn-secondary btn-sm">Done</button>
+              </div>
+            </div>
+            <div class="editor-surface">
+              <canvas id="edit-canvas" width="768" height="768"></canvas>
+              <div id="moss-boxes-panel" class="boxes-panel hidden" aria-label="Layout boxes"></div>
+            </div>
+          </div>
+        </section>
+
+        <section class="composer-wrap" aria-label="Create image">
+          <div id="composer-card" class="composer">
+            <div id="gen-progress-track" class="progress-track" aria-hidden="true"><div id="gen-bar" class="progress-fill"></div></div>
+            <div id="composer-context" class="composer-context hidden">
+              <div id="active-loras" class="chip-list"></div>
+              <div id="active-hires-pill" class="context-pill is-accent hidden"></div>
+              <div id="active-edit-pill" class="context-pill hidden"></div>
+            </div>
+            <textarea id="prompt-input" name="prompt" rows="1" autocomplete="off" aria-label="Image description" placeholder="Describe what you want to create…"></textarea>
+            <div class="composer-bar">
+              <div class="composer-controls">
+                <button id="btn-open-loras" type="button" class="btn btn-secondary btn-sm" aria-expanded="false" aria-controls="popover-loras">
+                  <svg class="ic ic-sm" aria-hidden="true"><use href="#ic-layers"/></svg>
+                  <span>Styles</span>
+                  <span id="lora-count" class="count-pill hidden">0</span>
+                </button>
+                <button id="btn-open-shape" type="button" class="btn btn-secondary btn-sm" aria-expanded="false" aria-controls="popover-shape">
+                  <svg class="ic ic-sm" aria-hidden="true"><use href="#ic-frame"/></svg>
+                  <span id="shape-label">Square · 1K</span>
+                </button>
+                <button id="btn-open-hires" type="button" class="btn btn-secondary btn-sm" aria-expanded="false" aria-controls="popover-hires" title="Optional 2-pass high-res detail refine">
+                  <svg class="ic ic-sm" aria-hidden="true"><use href="#ic-expand"/></svg>
+                  <span id="hires-label">Hires · Off</span>
+                </button>
+                <div id="quality-seg" class="seg-group" role="group" aria-label="Quality">
+                  <span class="seg-thumb" aria-hidden="true"></span>
+                  <button type="button" class="seg-btn" data-quality="fast">Fast</button>
+                  <button type="button" class="seg-btn active" data-quality="auto">Auto</button>
+                  <button type="button" class="seg-btn" data-quality="best">Best</button>
+                </div>
+                <button id="btn-open-steps" type="button" class="btn btn-secondary btn-sm" aria-expanded="false" aria-controls="popover-steps" title="Generation steps (Auto adjusts per model)">
+                  <span id="steps-label" class="tabular-text">20 steps</span>
+                </button>
+                <button id="btn-open-batch" type="button" class="btn btn-secondary btn-sm" aria-expanded="false" aria-controls="popover-batch" title="Batch images and batch runs">
+                  <svg class="ic ic-sm" aria-hidden="true"><use href="#ic-grid"/></svg>
+                  <span id="batch-label" class="tabular-text">1 img</span>
+                </button>
+                <button id="btn-upload-image" type="button" class="btn btn-ghost btn-icon-sm" aria-label="Upload image to edit" title="Upload image to edit">
+                  <svg class="ic ic-sm" aria-hidden="true"><use href="#ic-gallery"/></svg>
+                </button>
+                <button id="btn-open-history" type="button" class="btn btn-ghost btn-icon-sm" aria-label="Recent prompts" aria-expanded="false" aria-controls="popover-history" title="Recent prompts">
+                  <svg class="ic ic-sm" aria-hidden="true"><use href="#ic-clock"/></svg>
+                </button>
+              </div>
+              <div class="composer-submit">
+                <span id="gen-status" class="gen-status" aria-live="polite"></span>
+                <button id="btn-generate" type="button" class="btn btn-primary"><span>Create</span></button>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </section>
+
+    <section id="view-styles" class="view-pane hidden" aria-label="Styles">
+      <div class="gallery-shell">
+        <div class="gallery-toolbar">
+          <div class="gallery-title-group">
+            <h2>Styles</h2>
+            <span id="styles-sub" class="muted-copy tabular-text">0 styles</span>
+          </div>
+          <div id="styles-filter-bar" class="styles-filter-bar" role="group" aria-label="Filter styles">
+            <button type="button" class="choice-btn active" data-style-filter="all">All</button>
+            <button type="button" class="choice-btn" data-style-filter="sdxl">SDXL</button>
+            <button type="button" class="choice-btn" data-style-filter="flux">Flux</button>
+            <button type="button" class="choice-btn" data-style-filter="active">Active</button>
+          </div>
+          <div class="gallery-toolbar-actions">
+            <input id="styles-search" type="search" name="styles_search" autocomplete="off" aria-label="Search styles" placeholder="Search LoRA styles…" />
+            <button id="btn-refresh-styles" type="button" class="btn btn-secondary btn-icon" aria-label="Refresh styles" title="Refresh">
+              <svg class="ic" aria-hidden="true"><use href="#ic-refresh"/></svg>
+            </button>
+            <button id="btn-styles-back" type="button" class="btn btn-secondary btn-sm">
+              <svg class="ic ic-sm" aria-hidden="true"><use href="#ic-chev-l"/></svg>
+              <span>Back to Studio</span>
+            </button>
+          </div>
+        </div>
+        <div id="styles-grid" class="styles-grid"></div>
+      </div>
+    </section>
+
+    <section id="view-gallery" class="view-pane hidden" aria-label="Gallery">
+      <div class="gallery-shell">
+        <div class="gallery-toolbar">
+          <div class="gallery-title-group">
+            <h2>Gallery</h2>
+            <span id="gallery-sub" class="muted-copy tabular-text">0 images</span>
+          </div>
+          <div class="gallery-toolbar-actions">
+            <input id="gallery-search" type="search" name="gallery_search" autocomplete="off" aria-label="Search gallery" placeholder="Search creations…" />
+            <button id="btn-refresh-gallery" type="button" class="btn btn-secondary btn-icon" aria-label="Refresh gallery" title="Refresh">
+              <svg class="ic" aria-hidden="true"><use href="#ic-refresh"/></svg>
+            </button>
+            <button id="btn-back-studio" type="button" class="btn btn-secondary btn-sm">
+              <svg class="ic ic-sm" aria-hidden="true"><use href="#ic-chev-l"/></svg>
+              <span>Back to Studio</span>
+            </button>
+          </div>
+        </div>
+        <div id="gallery-grid" class="gallery-grid-full"></div>
+      </div>
+    </section>
+
+    <section id="view-civitai" class="view-pane hidden" aria-label="Civitai Browser">
+      <div class="gallery-shell">
+        <div class="gallery-toolbar civitai-toolbar">
+          <div id="civitai-source-seg" class="seg-group" role="group" aria-label="Civitai domain">
+            <span class="seg-thumb" aria-hidden="true"></span>
+            <button type="button" class="seg-btn active" data-civ-source="civitai.com">civitai.com</button>
+            <button type="button" class="seg-btn" data-civ-source="civitai.red">civitai.red</button>
+          </div>
+          <div id="civitai-type-bar" class="styles-filter-bar" role="group" aria-label="Model type">
+            <button type="button" class="choice-btn active" data-civ-type="All">All</button>
+            <button type="button" class="choice-btn" data-civ-type="LORA">LORA</button>
+            <button type="button" class="choice-btn" data-civ-type="Checkpoint">Checkpoint</button>
+            <button type="button" class="choice-btn" data-civ-type="Upscaler">Upscaler</button>
+          </div>
+          <div class="gallery-toolbar-actions">
+            <select id="civitai-base-model" aria-label="Base model">
+              <option value="" selected>All base models</option>
+              <option value="Flux.1 D">Flux.1 D</option>
+              <option value="SDXL 1.0">SDXL 1.0</option>
+              <option value="Pony">Pony</option>
+              <option value="Illustrious">Illustrious</option>
+              <option value="SD 1.5">SD 1.5</option>
+            </select>
+            <select id="civitai-sort" aria-label="Sort models">
+              <option value="Most Downloaded" selected>Most Downloaded</option>
+              <option value="Highest Rated">Highest Rated</option>
+              <option value="Newest">Newest</option>
+            </select>
+            <input id="civitai-search" type="search" name="civitai_search" autocomplete="off" aria-label="Search Civitai" placeholder="Search models & LoRAs…" />
+            <button id="btn-civitai-search" type="button" class="btn btn-secondary btn-sm">Search</button>
+            <button id="btn-civitai-key" type="button" class="btn btn-ghost btn-sm" aria-expanded="false" aria-controls="popover-civitai-key">API Key</button>
+            <a id="btn-civitai-open" target="_blank" rel="noopener noreferrer" class="btn btn-ghost btn-sm" href="https://civitai.com">Open site</a>
+          </div>
+        </div>
+        <div id="civitai-downloads-bar" class="civitai-downloads-bar hidden" aria-live="polite"></div>
+        <div id="civitai-grid" class="civitai-grid"></div>
+        <div class="civitai-pager">
+          <button id="civitai-prev" type="button" class="btn btn-secondary btn-sm" disabled>Previous</button>
+          <span id="civitai-page" class="muted-copy tabular-text">Page 1</span>
+          <button id="civitai-next" type="button" class="btn btn-secondary btn-sm">Next</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div id="drawer-backdrop" class="drawer-backdrop hidden" aria-hidden="true"></div>
+  <aside id="settings-drawer" class="side-sheet hidden" role="dialog" aria-modal="true" aria-label="Advanced settings">
+    <div class="popover-head">
+      <strong>Advanced settings</strong>
+      <div class="drawer-actions">
+        <button id="btn-reset-auto" type="button" class="btn btn-ghost btn-sm">Reset to Auto</button>
+        <button id="btn-close-settings" type="button" class="btn btn-ghost btn-icon-sm" aria-label="Close settings">
+          <svg class="ic" aria-hidden="true"><use href="#ic-x"/></svg>
+        </button>
+      </div>
+    </div>
+    <div class="sheet-body">
+      <div class="field-col sheet-item" style="--si:0">
+        <span>Preset</span>
+        <div class="preset-row">
+          <select id="preset-select" aria-label="Select preset"></select>
+          <button id="btn-apply-preset" type="button" class="btn btn-secondary btn-sm">Apply</button>
+          <button id="btn-save-preset" type="button" class="btn btn-ghost btn-sm" title="Save current settings as preset">Save</button>
+          <button id="btn-delete-preset" type="button" class="btn btn-ghost btn-sm" title="Delete selected user preset">Delete</button>
+        </div>
+      </div>
+      <label class="field-col sheet-item" style="--si:0"><span>Avoid in image</span><textarea id="neg-prompt-input" rows="2" autocomplete="off" placeholder="Things to leave out, e.g. blurry, watermark…"></textarea></label>
+      <div class="two-col sheet-item" style="--si:1">
+        <label class="field-col"><span>Seed</span>
+          <div class="seed-row"><input id="seed-input" type="number" value="-1" /><button id="btn-random-seed" type="button" class="btn btn-secondary btn-sm" title="Randomize">Random</button></div>
+        </label>
+        <label class="field-col"><span>Memory mode</span>
+          <select id="vram-profile">
+            <option value="auto" selected>Auto</option>
+            <option value="speed">Fast</option>
+            <option value="low_vram">Low memory</option>
+            <option value="big_image">Large canvas</option>
+          </select>
+        </label>
+      </div>
+      <div id="plan-summary" class="plan-note sheet-item" style="--si:2">Auto memory ready</div>
+      <div class="two-col sheet-item" style="--si:3">
+        <label class="field-col"><span>Detail steps</span><input id="steps-input" type="number" min="1" max="150" value="20" /></label>
+        <label class="field-col"><span>Prompt strength</span><input id="cfg-input" type="number" min="1" max="30" step="0.5" value="6.5" /></label>
+      </div>
+      <div class="two-col sheet-item" style="--si:4">
+        <label class="field-col"><span>Upscale model</span><select id="upscaler-select"><option value="">Lanczos (Built-in)</option></select></label>
+        <label class="field-col"><span>Sampler</span>
+          <select id="sampler-select">
+            <option value="auto" selected>Auto</option>
+            <option value="FlowMatch Euler">FlowMatch Euler</option>
+            <option value="Euler a">Euler a</option>
+            <option value="Euler">Euler</option>
+            <option value="DPM++ 2M">DPM++ 2M</option>
+          </select>
+        </label>
+      </div>
+      <div class="two-col sheet-item" style="--si:5">
+        <label class="field-col"><span>Hires steps (0 = Auto)</span><input id="hires-steps-input" type="number" min="0" max="50" value="0" /></label>
+        <div></div>
+      </div>
+      <details class="mini-details sheet-item" style="--si:6">
+        <summary>Runtime options</summary>
+        <div class="settings-stack runtime-inner">
+          <label class="check-row"><input id="compile-unet" type="checkbox" /><span>Enable graph compile (slower first run)</span></label>
+          <label class="field-col">
+            <span>Gateway API token (optional)</span>
+            <div class="seed-row">
+              <input id="gateway-token-input" type="password" autocomplete="off" placeholder="Bearer token if --api-token is set…" />
+              <button id="btn-save-gateway-token" type="button" class="btn btn-secondary btn-sm">Save</button>
+            </div>
+          </label>
+        </div>
+      </details>
+    </div>
+  </aside>
+
+  <div id="popover-loras" class="popover hidden" role="dialog" aria-label="Styles">
+    <div class="popover-head">
+      <strong>Styles</strong>
+      <div class="drawer-actions">
+        <button id="btn-browse-styles" type="button" class="btn btn-ghost btn-sm">Browse all</button>
+        <button id="btn-refresh-loras" type="button" class="btn btn-ghost btn-icon-sm" aria-label="Refresh styles" title="Refresh styles">
+          <svg class="ic ic-sm" aria-hidden="true"><use href="#ic-refresh"/></svg>
+        </button>
+      </div>
+    </div>
+    <input id="lora-search" type="search" name="lora_search" autocomplete="off" aria-label="Search styles" placeholder="Search styles…" />
+    <div id="active-loras-panel" class="active-loras-panel hidden"></div>
+    <div id="lora-list" class="popover-list"></div>
+  </div>
+
+  <div id="popover-hires" class="popover hidden" role="dialog" aria-label="High-res refine">
+    <div class="popover-head">
+      <strong>High-res refine</strong>
+      <span id="hires-target-readout" class="muted-copy tabular-text">Off</span>
+    </div>
+    <p class="muted-copy">Optional second pass: creates your base image, upscales it, then refines fine details.</p>
+    <div class="popover-section">
+      <div class="field-label">Scale</div>
+      <div id="hires-scale-presets" class="tier-grid">
+        <button type="button" class="choice-btn active" data-hires-scale="1">Off</button>
+        <button type="button" class="choice-btn" data-hires-scale="1.5">1.5×</button>
+        <button type="button" class="choice-btn" data-hires-scale="2">2×</button>
+        <button type="button" class="choice-btn" data-hires-scale="4">4×</button>
+      </div>
+    </div>
+    <div class="popover-section">
+      <div class="field-label">Detail change</div>
+      <div id="hires-denoise-presets" class="ratio-grid hires-denoise-grid">
+        <button type="button" class="choice-btn" data-hires-denoise="0.30">Subtle</button>
+        <button type="button" class="choice-btn active" data-hires-denoise="0.42">Balanced</button>
+        <button type="button" class="choice-btn" data-hires-denoise="0.55">Strong</button>
+      </div>
+    </div>
+    <label class="field-col">
+      <span>Upscale model</span>
+      <select id="hires-upscaler-select"><option value="">Lanczos (Built-in)</option></select>
+    </label>
+  </div>
+
+  <div id="popover-steps" class="popover hidden" role="dialog" aria-label="Steps">
+    <div class="popover-head">
+      <strong>Steps</strong>
+      <span id="steps-mode-badge" class="muted-copy">Auto</span>
+    </div>
+    <p id="steps-model-hint" class="muted-copy">Auto adjusts based on the selected model.</p>
+    <div id="steps-presets" class="steps-preset-grid">
+      <button type="button" class="choice-btn active" data-steps="auto">Auto</button>
+      <button type="button" class="choice-btn" data-steps="4">Turbo (4)</button>
+      <button type="button" class="choice-btn" data-steps="8">Fast (8)</button>
+      <button type="button" class="choice-btn" data-steps="20">Standard (20)</button>
+      <button type="button" class="choice-btn" data-steps="30">Detailed (30)</button>
+      <button type="button" class="choice-btn" data-steps="40">Ultra (40)</button>
+    </div>
+    <div class="slider-row">
+      <input id="steps-slider" type="range" min="1" max="60" step="1" value="20" aria-label="Custom steps" />
+      <span id="steps-slider-val" class="tabular-text" style="min-width:26px;text-align:right">20</span>
+    </div>
+  </div>
+
+  <div id="popover-batch" class="popover hidden" role="dialog" aria-label="Batch generation">
+    <div class="popover-head">
+      <strong>Batch generation</strong>
+      <span id="batch-total-readout" class="muted-copy tabular-text">Total: 1 image</span>
+    </div>
+    <p class="muted-copy">Create several variations in parallel and queue multiple batches until finished.</p>
+    <div class="popover-section">
+      <div class="field-label">Images at once (parallel)</div>
+      <div id="batch-size-presets" class="ratio-grid hires-denoise-grid">
+        <button type="button" class="choice-btn active" data-bsize="1">1</button>
+        <button type="button" class="choice-btn" data-bsize="2">2</button>
+        <button type="button" class="choice-btn" data-bsize="4">4</button>
+      </div>
+    </div>
+    <div class="popover-section">
+      <div class="field-label">Batches (sequential runs)</div>
+      <div id="batch-count-presets" class="tier-grid batch-4-grid">
+        <button type="button" class="choice-btn active" data-bcount="1">1</button>
+        <button type="button" class="choice-btn" data-bcount="2">2</button>
+        <button type="button" class="choice-btn" data-bcount="4">4</button>
+        <button type="button" class="choice-btn" data-bcount="8">8</button>
+      </div>
+    </div>
+    <label class="field-col">
+      <span>Custom batches (1–32)</span>
+      <input id="batch-count-input" type="number" min="1" max="32" value="1" />
+    </label>
+  </div>
+
+  <div id="popover-civitai-key" class="popover hidden" role="dialog" aria-label="Civitai API key">
+    <div class="popover-head">
+      <strong>Civitai API key</strong>
+    </div>
+    <p class="muted-copy">Stored locally in your browser. Required for gated or NSFW downloads.</p>
+    <input id="civitai-key-input" type="password" autocomplete="off" aria-label="Civitai API key" placeholder="Paste API key…" />
+    <div class="row-between">
+      <button id="btn-civitai-key-clear" type="button" class="btn btn-ghost btn-sm">Clear</button>
+      <button id="btn-civitai-key-save" type="button" class="btn btn-primary btn-sm">Save key</button>
+    </div>
+  </div>
+
+  <div id="popover-shape" class="popover hidden" role="dialog" aria-label="Shape and size">
+    <div class="popover-section">
+      <div class="field-label">Shape</div>
+      <div id="ratio-presets" class="ratio-grid">
+        <button type="button" class="choice-btn active" data-ratio="1:1"><span class="ratio-box r-1-1" aria-hidden="true"></span><span>Square</span></button>
+        <button type="button" class="choice-btn" data-ratio="16:9"><span class="ratio-box r-16-9" aria-hidden="true"></span><span>Wide</span></button>
+        <button type="button" class="choice-btn" data-ratio="9:16"><span class="ratio-box r-9-16" aria-hidden="true"></span><span>Tall</span></button>
+        <button type="button" class="choice-btn" data-ratio="4:3"><span class="ratio-box r-4-3" aria-hidden="true"></span><span>Classic</span></button>
+        <button type="button" class="choice-btn" data-ratio="3:2"><span class="ratio-box r-3-2" aria-hidden="true"></span><span>Photo</span></button>
+      </div>
+    </div>
+    <div class="popover-section">
+      <div class="field-label">Resolution</div>
+      <div id="res-presets" class="tier-grid">
+        <button type="button" class="choice-btn" data-tier="512">Draft</button>
+        <button type="button" class="choice-btn active" data-tier="1024">Standard</button>
+        <button type="button" class="choice-btn" data-tier="2048">Large 2K</button>
+        <button type="button" class="choice-btn" data-tier="4096">Poster 4K</button>
+      </div>
+    </div>
+    <details class="mini-details">
+      <summary>Custom size</summary>
+      <div class="custom-dims">
+        <label class="field-col"><span>Width</span><input id="width-input" type="number" min="256" max="8192" step="64" value="1024" /></label>
+        <label class="field-col"><span>Height</span><input id="height-input" type="number" min="256" max="8192" step="64" value="1024" /></label>
+        <button id="btn-swap-dims" type="button" class="btn btn-secondary btn-icon-sm" aria-label="Swap width and height" title="Swap width and height">
+          <svg class="ic ic-sm" aria-hidden="true"><use href="#ic-swap"/></svg>
+        </button>
+      </div>
+    </details>
+  </div>
+
+  <div id="popover-history" class="popover hidden" role="dialog" aria-label="Recent prompts">
+    <div class="popover-head">
+      <strong>Recent prompts</strong>
+      <button id="btn-clear-history" type="button" class="btn btn-ghost btn-sm">Clear</button>
+    </div>
+    <div id="history-list" class="popover-list"></div>
+  </div>
+
+  <div id="popover-status" class="popover hidden" role="dialog" aria-label="Engine status">
+    <div class="popover-head"><strong id="status-title">Engine status</strong></div>
+    <p id="status-detail" class="muted-copy">Checking connection…</p>
+    <div id="vram-wrap" class="vram-wrap hidden">
+      <div class="row-between"><span class="field-label">Memory</span><span id="vram-text" class="tabular-text">—</span></div>
+      <div class="vram-track"><div id="vram-fill" class="vram-fill"></div></div>
+    </div>
+    <div id="status-queue-wrap" class="vram-wrap hidden">
+      <div class="row-between">
+        <span class="field-label">Queue</span>
+        <button id="btn-clear-completed-jobs" type="button" class="btn btn-ghost btn-sm">Clear done</button>
+      </div>
+      <div id="status-queue-list" class="queue-list"></div>
+    </div>
+    <div class="popover-footer"><button id="btn-restart-worker" type="button" class="btn btn-secondary btn-sm hidden">Restart engine</button></div>
+  </div>
+
+  <div id="library-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="library-title">
+    <div class="modal-card modal-card-md">
+      <div class="modal-head">
+        <h2 id="library-title">Library</h2>
+        <div class="modal-head-actions">
+          <button id="btn-rescan-all" type="button" class="btn btn-secondary btn-sm">Rescan</button>
+          <button id="btn-close-library" type="button" class="btn btn-ghost btn-icon-sm" aria-label="Close library">
+            <svg class="ic" aria-hidden="true"><use href="#ic-x"/></svg>
+          </button>
+        </div>
+      </div>
+      <div id="library-tabs" class="seg-group library-tabs" role="tablist">
+        <span class="seg-thumb" aria-hidden="true"></span>
+        <button type="button" class="seg-btn active" role="tab" aria-selected="true" data-lib-tab="models">Models</button>
+        <button type="button" class="seg-btn" role="tab" aria-selected="false" data-lib-tab="loras">Styles</button>
+        <button type="button" class="seg-btn" role="tab" aria-selected="false" data-lib-tab="downloads">Downloads</button>
+      </div>
+      <div id="lib-pane-models" class="library-pane"><div id="models-inventory" class="inventory-list"></div></div>
+      <div id="lib-pane-loras" class="library-pane hidden"><div id="loras-inventory" class="inventory-list"></div></div>
+      <div id="lib-pane-downloads" class="library-pane hidden">
+        <p class="muted-copy">Shared text encoders and image decoders are stored once and reused across models.</p>
+        <div id="shared-deps-list" class="inventory-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="lightbox" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="lb-title">
+    <div class="modal-card modal-card-lg">
+      <div class="modal-head">
+        <h2 id="lb-title" class="truncate">Image</h2>
+        <div class="modal-head-actions">
+          <span id="lb-counter" class="count-pill">1 / 1</span>
+          <button id="lb-prev" type="button" class="btn btn-ghost btn-icon-sm" aria-label="Previous image" title="Previous"><svg class="ic" aria-hidden="true"><use href="#ic-chev-l"/></svg></button>
+          <button id="lb-next" type="button" class="btn btn-ghost btn-icon-sm" aria-label="Next image" title="Next"><svg class="ic" aria-hidden="true"><use href="#ic-chev-r"/></svg></button>
+          <button id="lb-close" type="button" class="btn btn-ghost btn-icon-sm" aria-label="Close preview" title="Close"><svg class="ic" aria-hidden="true"><use href="#ic-x"/></svg></button>
+        </div>
+      </div>
+      <div class="lb-body">
+        <div class="lb-media"><img id="lb-img" alt="Gallery preview" /></div>
+        <div class="lb-info">
+          <div class="field-label">Prompt</div>
+          <p id="lb-prompt" class="lb-prompt"></p>
+          <div id="lb-specs" class="chip-list"></div>
+          <details class="mini-details"><summary>Technical details</summary><pre id="lb-meta" class="code-box"></pre></details>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <div class="footer-left">
+          <button id="lb-reuse" type="button" class="btn btn-primary btn-sm">Make similar</button>
+          <button id="lb-canvas" type="button" class="btn btn-secondary btn-sm">Edit</button>
+          <a id="lb-download" class="btn btn-secondary btn-sm" download href="#">Save</a>
+        </div>
+        <button id="lb-delete" type="button" class="btn btn-destructive btn-sm">Delete</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

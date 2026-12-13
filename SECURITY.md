@@ -8,19 +8,19 @@ Instead, use **GitHub's private vulnerability reporting** for this repository:
 
 1. Go to the [Security tab](https://github.com/FellypeMelo/Arc-Forge/security) of this repository.
 2. Click **"Report a vulnerability"** to open a private advisory.
-3. Describe the issue, the affected file(s)/endpoint(s), and, if possible, steps to reproduce.
+3. Describe the issue, the affected file(s)/endpoint(s), and steps to reproduce.
 
-This routes the report privately to the maintainer without disclosing it publicly, and lets us coordinate a fix before any public disclosure. If the report also affects upstream [stable-diffusion-webui-forge](https://github.com/lllyasviel/stable-diffusion-webui-forge) (i.e., it's in code inherited unmodified from upstream, such as most of `modules/` or `extensions-builtin/`), please consider reporting it there as well — this fork does not speak for the upstream project's security process.
+This routes the report privately to the maintainer so we can coordinate a fix before public disclosure.
 
-## Scope
+## Security Model & Controls (v2.2.0)
 
-This repository has no automated dependency scanning or CI of any kind (see [README.md](README.md#testing--ci)). Known, self-reported risk areas worth being aware of when reporting or triaging:
-
-- **Unpinned dependencies.** `requirements_versions.txt` leaves `torch`, `openvino`, and `optimum-intel` unpinned — builds are not reproducible, and a supply-chain issue in a fresh install of any of these would not be caught by anything in this repo.
-- **Pillow 9.5.0.** Pinned to an old version with known CVEs (see `requirements_versions.txt`). Bumping it is on the roadmap (see [STATE.md](STATE.md)) but has not happened yet.
-- **The REST API (`/sdapi/v1/*`)** is unauthenticated by default; authentication only applies if `--api-auth` is explicitly configured. Do not expose it on an untrusted network without that flag.
-- **The OpenVINO path** (`backend/openvino.py`, off by default) is, independent of security, functionally broken end-to-end (see [README.md](README.md#openvino-experimental-and-currently-broken)) and has zero test coverage. Treat any report against it as against effectively unreviewed code.
+- **API & MCP Authentication (`--api-token` / `ARC_FORGE_API_TOKEN`):** When started with `--api-token <TOKEN>` or `ARC_FORGE_API_TOKEN`, the Rust Gateway (`rust-ui/src/main.rs`) enforces constant-time Bearer / `X-API-Key` / `?token=` authentication on `/api/*`, `/v1/*`, `/gallery/api/*`, and `/mcp`. Static UI assets and `/gallery/files/*` / `/gallery/thumbs/*` stay directly embeddable by the browser. Always set `--api-token` when binding `--host` beyond `127.0.0.1`.
+- **Allowlisted External Hosts & Path Sandboxing:**
+  - Civitai proxy/downloader (`rust-ui/src/civitai.rs`) strictly allowlists `civitai.com` and `civitai.red`, sanitizes filenames, enforces extension allowlists, guards against accidental overwrites (`409 Conflict` unless `overwrite=true`), and reads `CIVITAI_API_KEY` from environment when omitted.
+  - HuggingFace Hub client (`rust-ui/src/hf.rs`) validates `owner/repo` IDs and relative file paths, prevents path traversal, and reads `HF_TOKEN` from environment when omitted.
+  - Gallery (`rust-ui/src/gallery.rs`) and MCP vision/file tools (`rust-ui/src/mcp.rs`) canonicalize and sandbox all reads, deletes, masks (`.masks/`), and references (`.refs/`) inside `outputs/`.
+- **Automated Dependency Auditing:** GitHub Actions ([`.github/workflows/tests.yml`](.github/workflows/tests.yml)) runs Python tests, Rust tests, and `pip-audit -r requirements_versions.txt` on every push and pull request.
 
 ## Supported versions
 
-This is a solo-maintained fork with no version/release scheme and no CI. There is no "supported versions" table to publish, because there are no tagged releases — only a rolling `main` branch. Report against the commit you're running; include the short commit hash in your report.
+Arc-Forge publishes tagged releases (starting with `v2.2.0`) alongside rolling `main`. Please report security issues against the latest tagged release or current `main` commit hash.

@@ -4,7 +4,7 @@ from collections import namedtuple
 from backend.text_processing import parsing, emphasis
 from backend import memory_management
 
-from modules.shared import opts
+from backend.config import opts
 
 
 PromptChunkFix = namedtuple('PromptChunkFix', ['offset', 'embedding'])

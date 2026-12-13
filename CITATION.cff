@@ -1,7 +1,10 @@
 cff-version: 1.2.0
-message: "If you use this software, please cite it as below."
+message: "If you use Arc-Forge in your research or projects, please cite it as below."
 authors:
-  - given-names: AUTOMATIC1111
-title: "Stable Diffusion Web UI"
-date-released: 2022-08-22
-url: "https://github.com/AUTOMATIC1111/stable-diffusion-webui"
+  - family-names: Melo
+    given-names: Fellype
+title: "Arc-Forge"
+version: 2.2.0
+date-released: 2026-12-13
+url: "https://github.com/FellypeMelo/Arc-Forge"
+license: AGPL-3.0

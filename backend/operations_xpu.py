@@ -1,101 +1,78 @@
 import torch
 from backend import operations as ops
 
+
+def _is_fp8_dtype(dtype) -> bool:
+    if hasattr(torch, "float8_e4m3fn") and dtype == torch.float8_e4m3fn:
+        return True
+    if hasattr(torch, "float8_e5m2") and dtype == torch.float8_e5m2:
+        return True
+    return False
+
+
+def _prepare_fp8_compute_weights(layer, x, target_dtype):
+    """
+    Retrieve weight/bias via manual cast and dequantize FP8 weights to input
+    compute dtype (typically FP16) while keeping weights stored in FP8.
+    """
+    weight, bias, signal = ops.weights_manual_cast(
+        layer, x, skip_weight_dtype=True, skip_bias_dtype=True
+    )
+    return weight, bias, signal
+
+
+def _dequantize_for_compute(tensor, compute_dtype):
+    if tensor is None:
+        return None
+    if tensor.dtype != compute_dtype:
+        return tensor.to(dtype=compute_dtype)
+    return tensor
+
+
+def enable_channels_last_if_xpu(module) -> bool:
+    """Convert module parameters to channels_last (NHWC) for Intel oneDNN XPU."""
+    if module is None:
+        return False
+    try:
+        if hasattr(torch, "xpu") and torch.xpu.is_available():
+            module.to(memory_format=torch.channels_last)
+            return True
+    except Exception:
+        pass
+    return False
+
+
 class ForgeOperationsXPU(ops.ForgeOperations):
     class Linear(ops.ForgeOperations.Linear):
         def forward(self, x):
-            # Check if we are in manual cast mode (standard for Forge operations)
             if self.parameters_manual_cast:
-                # Get the "target" dtype which is usually FP8 in this mode
                 target_dtype = ops.current_dtype
-
-                # Check for FP8 availability and selection
-                is_fp8 = False
-                if hasattr(torch, 'float8_e4m3fn') and target_dtype == torch.float8_e4m3fn:
-                    is_fp8 = True
-                elif hasattr(torch, 'float8_e5m2') and target_dtype == torch.float8_e5m2:
-                    is_fp8 = True
-
-                if is_fp8:
-                    # OPTIMIZATION: FP8 Weight Storage, FP16 Compute
-                    # Reason: On Intel Arc (B580), casting input (FP16->FP8) is very slow (~0.8ms).
-                    # Dequantizing weight (FP8->FP16) is very fast (~0.02ms).
-                    # Pure FP16 compute is fast (~0.35ms).
-                    # Strategy: Keep weights in FP8 to save VRAM, but compute in FP16.
-
-                    # 1. Retrieve the weight (which might be FP8 or FP16)
-                    # We pass skip_weight_dtype=True so weights_manual_cast doesn't try to cast it for us.
-                    # We pass skip_bias_dtype=True to handle bias separately.
-                    weight, bias, signal = ops.weights_manual_cast(self, x, skip_weight_dtype=True, skip_bias_dtype=True)
-
+                if _is_fp8_dtype(target_dtype):
+                    # FP8 storage, FP16 compute avoids slow input FP16->FP8 cast on Arc.
+                    weight, bias, signal = _prepare_fp8_compute_weights(self, x, target_dtype)
                     with ops.main_stream_worker(weight, bias, signal):
-                        # 2. Prepare Weight for Compute (FP16)
-                        # If the weight is ALREADY in FP8 (from loading or caching), we dequantize to FP16.
-                        # If it's in FP16/FP32, we use it as is (or cast to x.dtype).
+                        w_compute = _dequantize_for_compute(weight, x.dtype)
+                        b_compute = _dequantize_for_compute(bias, x.dtype)
+                        return torch.nn.functional.linear(x, w_compute, b_compute)
 
-                        # Note: We do NOT cache the dequantized FP16 weight because that would defeat
-                        # the purpose of saving VRAM. We want FP8 resident, FP16 temporary.
-
-                        if weight.dtype == target_dtype:
-                            # It's FP8, so dequantize to match input (FP16)
-                            w_compute = weight.to(dtype=x.dtype)
-                        elif weight.dtype != x.dtype:
-                            # Ensure it matches input precision (likely FP16)
-                            w_compute = weight.to(dtype=x.dtype)
-                        else:
-                            # Already matches (e.g. both FP16)
-                            w_compute = weight
-
-                        # 3. Perform Linear Operation (Matmul) in FP16
-                        # This avoids the slow input cast (x -> x_fp8) entirely.
-                        out = torch.nn.functional.linear(x, w_compute)
-
-                        # 4. Add Bias (if present)
-                        if bias is not None:
-                            # Ensure bias matches output dtype
-                            if bias.dtype != out.dtype:
-                                bias = bias.to(dtype=out.dtype)
-                            out = out + bias
-
-                        return out
-
-            # Fallback to standard implementation
             return super().forward(x)
 
     class Conv2d(ops.ForgeOperations.Conv2d):
         def forward(self, x):
+            is_xpu_4d = x.ndim == 4 and x.device.type == "xpu"
             if self.parameters_manual_cast:
                 target_dtype = ops.current_dtype
-
-                is_fp8 = False
-                if hasattr(torch, 'float8_e4m3fn') and target_dtype == torch.float8_e4m3fn:
-                    is_fp8 = True
-                elif hasattr(torch, 'float8_e5m2') and target_dtype == torch.float8_e5m2:
-                    is_fp8 = True
-
-                if is_fp8:
-                    # OPTIMIZATION: FP8 Weight Storage, FP16 Compute
-                    weight, bias, signal = ops.weights_manual_cast(self, x, skip_weight_dtype=True, skip_bias_dtype=True)
-
+                if _is_fp8_dtype(target_dtype):
+                    weight, bias, signal = _prepare_fp8_compute_weights(self, x, target_dtype)
                     with ops.main_stream_worker(weight, bias, signal):
-                        # Handle Weight Dequantization
-                        if weight.dtype == target_dtype:
-                            w_compute = weight.to(dtype=x.dtype)
-                        elif weight.dtype != x.dtype:
-                            w_compute = weight.to(dtype=x.dtype)
-                        else:
-                            w_compute = weight
+                        w_compute = _dequantize_for_compute(weight, x.dtype)
+                        b_compute = _dequantize_for_compute(bias, x.dtype)
+                        if is_xpu_4d:
+                            x = x.to(memory_format=torch.channels_last)
+                            if w_compute is not None and w_compute.ndim == 4:
+                                w_compute = w_compute.to(memory_format=torch.channels_last)
+                        return self._conv_forward(x, w_compute, b_compute)
 
-                        # Compute in FP16
-                        # Pass bias=None to handle it manually later
-                        # self._conv_forward handles padding_mode logic
-                        out = self._conv_forward(x, w_compute, None)
-
-                        if bias is not None:
-                            if bias.dtype != out.dtype:
-                                bias = bias.to(dtype=out.dtype)
-                            out = out + bias
-
-                        return out
-
+            if is_xpu_4d and self.weight.is_contiguous(memory_format=torch.channels_last):
+                x = x.to(memory_format=torch.channels_last)
             return super().forward(x)

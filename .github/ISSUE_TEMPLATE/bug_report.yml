@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for filing a bug. This fork has no CI and no automated crash reporting, so the details below are the main way to reproduce and fix an issue — please fill in as much as you can.
+        Thanks for filing a bug. Please include the environment and reproduction details below.
 
         Security vulnerabilities should **not** be filed here — see [SECURITY.md](../../SECURITY.md).
 
@@ -16,7 +16,7 @@ body:
       options:
         - label: I searched existing issues and this hasn't been reported already.
           required: true
-        - label: I read [STATE.md](../../STATE.md) and this isn't already a documented known issue (e.g. OpenVINO, `deep_cache`).
+        - label: I checked [STATE.md](../../STATE.md) for current known hardware validation gaps.
           required: true
 
   - type: textarea
@@ -38,10 +38,10 @@ body:
     id: repro
     attributes:
       label: Steps to reproduce
-      description: Prompt, sampler, resolution, steps, extensions/LoRAs active, and command-line args used, if relevant.
+      description: Interface used (Web UI, HTTP API, or MCP tool), model/arch, resolution, steps, and launch flags.
       placeholder: |
-        1. Launch with COMMANDLINE_ARGS=...
-        2. txt2img with prompt "..." at 1024x1024, 20 steps
+        1. Launch with ./arc-forge.sh
+        2. Generate or call MCP tool generate_image with model "..." at 1024x1024, 20 steps
         3. ...
     validations:
       required: true
@@ -49,19 +49,18 @@ body:
   - type: dropdown
     id: gpu-model
     attributes:
-      label: GPU model
-      description: If Intel Arc, pick the closest model. Only the B580 has been validated on real hardware by this project so far — see the "Supported GPUs" table in README.md.
+      label: Intel Arc GPU model
+      description: Pick the closest Intel Arc model.
       options:
-        - Intel Arc B580
-        - Intel Arc B570
-        - Intel Arc A770
-        - Intel Arc A750
-        - Intel Arc A580
-        - Intel Arc A380
-        - Intel Arc A310
+        - Intel Arc B580 (12GB)
+        - Intel Arc B570 (10GB)
+        - Intel Arc A770 (16GB / 8GB)
+        - Intel Arc A750 (8GB)
+        - Intel Arc A580 (8GB)
+        - Intel Arc A380 (6GB)
+        - Intel Core Ultra Arc iGPU
+        - None / UI Preview (--no-spawn)
         - Other Intel Arc (specify below)
-        - NVIDIA (CUDA)
-        - Other / not applicable
     validations:
       required: true
 
@@ -69,25 +68,24 @@ body:
     id: gpu-model-other
     attributes:
       label: If "Other", exact GPU model
-      placeholder: e.g. Arc Pro B60, or NVIDIA RTX 4060
+      placeholder: e.g. Arc Pro B60
 
   - type: input
     id: driver-version
     attributes:
       label: GPU driver version
-      description: On Windows, from Intel Graphics Software; on Linux, `xpu-smi discovery` or your distro's driver package version.
+      description: On Windows, from Intel Graphics Software; on Linux, `xpu-smi discovery` or distro driver package version.
       placeholder: e.g. 32.0.101.xxxx
 
   - type: dropdown
     id: vram-mode
     attributes:
-      label: VRAM mode / flags active
-      description: Whether tiled VAE or a low-VRAM flag was active when this happened.
+      label: VRAM profile
       options:
-        - Default (no --always-low-vram / --always-no-vram)
-        - --always-low-vram
-        - --always-no-vram --vae-in-cpu
-        - Never OOM Integrated tiled VAE manually enabled
+        - auto
+        - speed
+        - low_vram
+        - big_image
         - Not sure
 
   - type: dropdown
@@ -96,21 +94,21 @@ body:
       label: Inference path
       options:
         - PyTorch XPU (default)
-        - OpenVINO (openvino_enable) — note this is documented as broken end-to-end, see README.md
-        - CUDA / NVIDIA
+        - OpenVINO UNet (opt-in)
+        - MCP Engine (/mcp or --mcp-stdio)
         - Not sure
 
   - type: input
     id: python-version
     attributes:
-      label: Python version
-      placeholder: e.g. 3.10.6
+      label: Python & Rust versions
+      placeholder: e.g. Python 3.12 + Rust 1.85
 
   - type: textarea
     id: logs
     attributes:
       label: Relevant log output / traceback
-      description: Paste the console output around the failure. This will be rendered as a code block automatically.
+      description: Paste the terminal output from `arc-forge-ui` and `server.py`.
       render: shell
 
   - type: textarea

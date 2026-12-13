@@ -1,30 +1,29 @@
 # QUALITY GATES — Arc-Forge
 
-Nenhum merge/entrega sem passar TODOS os gates. Sem exceção silenciosa — exceção só documentada em STATE.md.
+Nenhum merge/entrega sem passar TODOS os gates. Exceções só documentadas explicitamente em [STATE.md](STATE.md).
 
 ## Gates
 
-1. **Testes verdes.** `python -m pytest tests/ -x -q` sem falha. Testes XPU usam mocks — rodam sem GPU. Não deixar artefatos (ex.: diretório `MagicMock/` na raiz = mock mal configurado, corrigir o teste).
-2. **Bench sem regressão >5%.** it/s e VRAM pico vs última linha de `docs/pt-BR/BENCHMARKS.md` no mesmo cenário (gpu+modelo+resolução+steps). Regrediu >5%: reverter ou justificar por escrito em `docs/pt-BR/DECISIONS.md`.
-3. **Zero warnings novos.** Log de startup + 1 geração limpa: nenhum warning/traceback novo vs baseline. Warnings pré-existentes documentados, não ampliados.
-4. **Docs atualizados.** Mudou comportamento/interface/arquitetura → atualizar `docs/pt-BR/ARCHITECTURE.md` (+ `docs/en/ARCHITECTURE.md`), `docs/pt-BR/API.md` (+ `docs/en/API.md`) ou `docs/pt-BR/DECISIONS.md` (+ `docs/en/DECISIONS.md`) no MESMO changeset.
-5. **STATE.md atualizado.** Toda sessão de trabalho termina com STATE.md refletindo estado real, backlog e bloqueios.
-6. **Funcional em 8GB VRAM.** Cenário mínimo suportado: Arc A750/A580 (8GB). SDXL 1024x1024 com tiled VAE deve completar sem OOM em modo low-vram. Feature que só funciona em 12GB+ precisa fallback ou gate explícito.
+1. **Testes verdes.** `python -m pytest tests/ -m "not e2e" -q` e `cd rust-ui && cargo test` sem falhas. Testes XPU usam mocks e rodam sem GPU. Não deixar artefatos (ex.: `MagicMock/` na raiz).
+2. **Sintaxe da Web UI limpa.** `node --check rust-ui/web/app.js` passa sem erros.
+3. **Bench sem regressão >5%.** `it/s` e VRAM pico vs última linha de `docs/pt-BR/BENCHMARKS.md` no mesmo cenário (GPU + modelo + resolução + steps). Regrediu >5%: reverter ou justificar em `docs/pt-BR/DECISIONS.md`.
+4. **Zero warnings novos.** Startup do Gateway Rust + worker Python + 1 geração limpa sem warnings ou tracebacks novos.
+5. **Docs atualizados.** Mudou comportamento, rotas HTTP/MCP ou arquitetura → atualizar `docs/pt-BR/*`, `docs/en/*`, `docs/MCP.md` e `STATE.md` no mesmo changeset.
+6. **Funcional em 8GB VRAM.** Cenário mínimo suportado: Arc A750/A580 (8GB). SDXL 1024×1024 deve completar sem OOM via isolamento de estágios e tiled VAE.
 
 ## Como verificar (rápido)
 
 ```bash
-# 1. Testes
-python -m pytest tests/ -q
+# 1. Testes Python (sem GPU)
+python -m pytest tests/ -m "not e2e" -q
 
-# 2. Lint JS (UI)
-npm run lint
+# 2. Testes e build do Gateway Rust + Motor MCP
+cd rust-ui && cargo test && cargo build --release
 
-# 3. Geração smoke (manual, GPU real)
-#    txt2img 512x512/20 steps SD1.5 + 1024x1024 SDXL tiled VAE
-#    conferir: sem traceback, it/s anotado em docs/pt-BR/BENCHMARKS.md
+# 3. Checagem de sintaxe da UI
+node --check rust-ui/web/app.js
 ```
 
 ## Regra de ouro
 
-Mudança em `backend/xpu/`, `backend/attention.py`, `backend/memory_management.py` ou `backend/openvino.py` = obrigatório bench (gate 2) + smoke em hardware real antes de considerar pronto. Mock não prova performance.
+Mudança em `backend/xpu/`, `backend/attention.py`, `backend/memory_management.py` ou `backend/openvino.py` exige benchmark (gate 3) + smoke test em hardware Intel Arc real antes de ser considerada validada em GPU. Mock não substitui hardware físico.

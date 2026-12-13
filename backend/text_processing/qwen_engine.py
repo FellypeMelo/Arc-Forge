@@ -3,8 +3,9 @@ import torch
 from collections import namedtuple
 from backend.text_processing import parsing, emphasis
 from backend import memory_management
+from backend.xpu.prompt_cache import get_prompt_cache
 
-from modules.shared import opts
+from backend.config import opts
 
 
 PromptChunkFix = namedtuple('PromptChunkFix', ['offset', 'embedding'])
@@ -17,74 +18,88 @@ class PromptChunk:
 
 
 class QwenTextProcessingEngine:
-    def __init__(self, text_encoder, tokenizer, emphasis_name="Original", min_length=256):
+    def __init__(
+        self,
+        text_encoder,
+        tokenizer,
+        emphasis_name="Original",
+        min_length=256,
+        max_length=4096,
+        model_id="qwen",
+        arch="z_image",
+    ):
         super().__init__()
 
         self.text_encoder = text_encoder
         self.tokenizer = tokenizer
+        self.model_id = model_id
+        self.arch = arch
 
-        self.emphasis = emphasis.get_current_option(opts.emphasis)()
+        current_emphasis = getattr(opts, "emphasis", emphasis_name)
+        self.emphasis = emphasis.get_current_option(current_emphasis)()
         self.min_length = min_length
+        self.max_length = max_length
 
-        # Determine special tokens
-        self.id_end = self.tokenizer.eos_token_id if self.tokenizer.eos_token_id is not None else 151643 # Qwen2 default
-        self.id_pad = self.tokenizer.pad_token_id if self.tokenizer.pad_token_id is not None else 151643 # Use eos as pad if pad is None
+        self.id_end = getattr(self.tokenizer, "eos_token_id", None)
+        if self.id_end is None:
+            self.id_end = 151643
+        self.id_pad = getattr(self.tokenizer, "pad_token_id", None)
+        if self.id_pad is None:
+            self.id_pad = self.id_end
 
         self.token_mults = {}
-
-        # Attempt to find parens in vocab for multiplier logic, though Qwen vocab is byte-fallback based often
-        # This is a best-effort approach similar to T5
-        vocab = self.tokenizer.get_vocab()
-        tokens_with_parens = [(k, v) for k, v in vocab.items() if '(' in k or ')' in k or '[' in k or ']' in k]
-        for text, ident in tokens_with_parens:
-            mult = 1.0
-            for c in text:
-                if c == '[':
-                    mult /= 1.1
-                if c == ']':
-                    mult *= 1.1
-                if c == '(':
-                    mult *= 1.1
-                if c == ')':
-                    mult /= 1.1
-
-            if mult != 1.0:
-                self.token_mults[ident] = mult
+        try:
+            vocab = self.tokenizer.get_vocab()
+            tokens_with_parens = [(k, v) for k, v in vocab.items() if '(' in k or ')' in k or '[' in k or ']' in k]
+            for text, ident in tokens_with_parens:
+                mult = 1.0
+                for c in text:
+                    if c == '[':
+                        mult /= 1.1
+                    if c == ']':
+                        mult *= 1.1
+                    if c == '(':
+                        mult *= 1.1
+                    if c == ')':
+                        mult /= 1.1
+                if mult != 1.0:
+                    self.token_mults[ident] = mult
+        except Exception:
+            pass
 
     def tokenize(self, texts):
-        tokenized = self.tokenizer(texts, truncation=False, add_special_tokens=False)["input_ids"]
+        tokenized = self.tokenizer(
+            texts,
+            truncation=True,
+            max_length=self.max_length,
+            add_special_tokens=False,
+        )["input_ids"]
         return tokenized
 
     def encode_with_transformers(self, tokens):
-        device = memory_management.text_encoder_device()
+        try:
+            device = next(self.text_encoder.parameters()).device
+        except StopIteration:
+            device = memory_management.text_encoder_device()
+
         tokens = tokens.to(device)
-
-        # Ensure model is on device.
-        # For Qwen, we might need to move the whole model or specific parts.
-        # Usually standard diffusers pipeline handles this, but here we manage manually.
-        # We assume self.text_encoder is the transformer model itself.
-
-        # Safe casting/moving
         if hasattr(self.text_encoder, 'model') and hasattr(self.text_encoder.model, 'embed_tokens'):
-             self.text_encoder.model.embed_tokens.to(device=device)
+            self.text_encoder.model.embed_tokens.to(device=device)
 
-        # Qwen output is usually (last_hidden_state, past_key_values, ...)
-        # We want the last hidden state.
         outputs = self.text_encoder(
             input_ids=tokens,
             output_hidden_states=True,
-            return_dict=True
+            return_dict=True,
         )
 
-        # Z-Image likely uses the last hidden state or a specific layer.
-        # Standard text encoders in diffusers return pooler_output or last_hidden_state.
-        # We'll use last_hidden_state (z)
-        z = outputs.last_hidden_state
-        return z
+        if hasattr(outputs, "last_hidden_state") and outputs.last_hidden_state is not None:
+            return outputs.last_hidden_state
+        if hasattr(outputs, "hidden_states") and outputs.hidden_states:
+            return outputs.hidden_states[-1]
+        return outputs[0]
 
     def tokenize_line(self, line):
         parsed = parsing.parse_prompt_attention(line, self.emphasis.name)
-
         tokenized = self.tokenize([text for text, _ in parsed])
 
         chunks = []
@@ -114,12 +129,11 @@ class QwenTextProcessingEngine:
                 next_chunk()
                 continue
 
-            position = 0
-            while position < len(tokens):
-                token = tokens[position]
+            for token in tokens:
                 chunk.tokens.append(token)
                 chunk.multipliers.append(weight)
-                position += 1
+                if len(chunk.tokens) >= self.max_length - 1:
+                    next_chunk()
 
         if chunk.tokens or not chunks:
             next_chunk()
@@ -128,26 +142,26 @@ class QwenTextProcessingEngine:
 
     def __call__(self, texts):
         zs = []
-        cache = {}
-
-        self.emphasis = emphasis.get_current_option(opts.emphasis)()
+        prompt_cache = get_prompt_cache()
+        current_emphasis = getattr(opts, "emphasis", "Original")
+        self.emphasis = emphasis.get_current_option(current_emphasis)()
 
         for line in texts:
-            if line in cache:
-                line_z_values = cache[line]
-            else:
-                chunks, token_count = self.tokenize_line(line)
+            cache_key = prompt_cache.make_key(
+                self.model_id,
+                self.arch,
+                line,
+                extra={"emphasis": self.emphasis.name, "max_length": self.max_length},
+            )
+
+            def _compute(line_text=line):
+                chunks, _ = self.tokenize_line(line_text)
                 line_z_values = []
 
-                #   pad all chunks to length of longest chunk
-                max_tokens = 0
+                max_tokens = max(len(chunk.tokens) for chunk in chunks)
                 for chunk in chunks:
-                    max_tokens = max (len(chunk.tokens), max_tokens)
-
-                for chunk in chunks:
-                    tokens = chunk.tokens
-                    multipliers = chunk.multipliers
-
+                    tokens = list(chunk.tokens)
+                    multipliers = list(chunk.multipliers)
                     remaining_count = max_tokens - len(tokens)
                     if remaining_count > 0:
                         tokens += [self.id_pad] * remaining_count
@@ -155,21 +169,19 @@ class QwenTextProcessingEngine:
 
                     z = self.process_tokens([tokens], [multipliers])[0]
                     line_z_values.append(z)
-                cache[line] = line_z_values
+                return line_z_values
 
+            line_z_values = prompt_cache.get_or_compute(cache_key, _compute)
             zs.extend(line_z_values)
 
         return torch.stack(zs)
 
     def process_tokens(self, batch_tokens, batch_multipliers):
         tokens = torch.asarray(batch_tokens)
-
         z = self.encode_with_transformers(tokens)
 
         self.emphasis.tokens = batch_tokens
         self.emphasis.multipliers = torch.asarray(batch_multipliers).to(z)
         self.emphasis.z = z
         self.emphasis.after_transformers()
-        z = self.emphasis.z
-
-        return z
+        return self.emphasis.z

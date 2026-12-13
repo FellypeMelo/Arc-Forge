@@ -36,10 +36,6 @@ upcast = parser.add_mutually_exclusive_group()
 upcast.add_argument("--force-upcast-attention", action="store_true")
 upcast.add_argument("--disable-attention-upcast", action="store_true")
 
-parser.add_argument("--disable-xformers", action="store_true")
-
-parser.add_argument("--directml", type=int, nargs="?", metavar="DIRECTML_DEVICE", const=-1)
-
 vram_group = parser.add_mutually_exclusive_group()
 vram_group.add_argument("--always-gpu", action="store_true")
 vram_group.add_argument("--always-high-vram", action="store_true")
@@ -51,8 +47,7 @@ vram_group.add_argument("--always-cpu", action="store_true")
 parser.add_argument("--always-offload-from-vram", action="store_true")
 parser.add_argument("--pytorch-deterministic", action="store_true")
 
-parser.add_argument("--cuda-malloc", action="store_true")
-parser.add_argument("--cuda-stream", action="store_true")
+parser.add_argument("--xpu-stream", "--cuda-stream", dest="xpu_stream", action="store_true")
 parser.add_argument("--pin-shared-memory", action="store_true")
 
 parser.add_argument("--disable-gpu-warning", action="store_true")

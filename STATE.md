@@ -1,50 +1,25 @@
 # STATE — Arc-Forge
 
-Atualizado: 2026-07-09 | commit base: 57ef2145 (main)
+Atualizado: 2026-12-13 | branch: main (v2.2.0 Pure-XPU + Rust Web Gateway + Native Rust MCP Engine)
 
 ## Estado atual
 
-- Fork do stable-diffusion-webui-forge com camada Intel Arc (`backend/xpu/`). FUNCIONA: gera imagem em Arc B580 real (SD1.5 validado, channels_last 1.73x medido). Testes verdes na última execução.
-- Stack: PyTorch XPU nativo (NÃO IPEX), Gradio 4.40 UI, FastAPI `/sdapi/v1/*`, diffusers/transformers, OpenVINO opcional via optimum-intel.
-- ATENÇÃO: 27 arquivos modificados NÃO commitados (+838/-562), incluindo deleções (modules/intel/*, modules/xpu_specific.py). WIP em risco.
+- **Arquitetura 100% Independente (Pure-XPU + Rust Gateway):**
+  - Base totalmente desvinculada de camadas legadas; `backend/` usa apenas [backend/config.py](backend/config.py) (`opts`, `models_path`, `sha256_file`) com zero dependências externas de UI Python.
+- **Motor Python XPU Headless (`server.py` + `backend/server/`):**
+  - Samplers **Flow Matching** (com shift por resolução p/ FLUX, Chroma, SD3.5, Z-Image, MOSS-Image) e **K-Diffusion** (`Euler a`, `Euler`, `DPM++ 2M`) para SD1.5/SDXL.
+  - **Inpainting mascarado** real (`mask_image_b64`), **Live Preview TAESD/linear** via SSE a cada 2 steps, `torch.compile` opt-in no XPU, **Upscaler Neural Tiled** ([backend/xpu/upscaler.py](backend/xpu/upscaler.py)) via `spandrel` (`GET /api/v1/upscalers`, `POST /api/v1/upscale`), `POST /api/v1/models/unload` e `GET /api/v1/models/downloads`.
+- **Gateway Web Rust & Motor MCP Nativo (`rust-ui/`):**
+  - **MCP Nativo (`rust-ui/src/mcp.rs`):** Streamable HTTP (`POST /mcp`) e `--mcp-stdio` (standalone ou ponte `--mcp-gateway-url`) com 42 tools, 8 resources, 3 resource templates e 3 prompts (`docs/MCP.md`).
+  - **Civitai & HuggingFace Hub (`civitai.rs`, `hf.rs`):** busca compacta com `trained_words` e `sha256`, filtro `base_models`, leitura de `CIVITAI_API_KEY` / `HF_TOKEN`, retomada HTTP `Range`, proteção contra sobrescrita e cancelamento.
+  - **Fila Assíncrona & Presets (`jobs.rs`, `presets.rs`):** fila FIFO compartilhada (UI + MCP) com histórico em `outputs/.cache/jobs_history.jsonl`, SSE `/api/v1/jobs/events`, e presets salvos em `outputs/.presets.json` (+ 4 built-ins).
+  - **Segurança & Web UI:** `--api-token` / `ARC_FORGE_API_TOKEN` protegendo `/api/*`, `/v1/*`, `/gallery/api/*` e `/mcp`; Web UI sincronizada ao vivo com fila/agente, presets, filtro de base model no Civitai e cancelamento de downloads.
+- **Validação em Hardware Real (honesta):**
+  - **Arc B580 (12GB) validado anteriormente:** SDXL (`perfectdeliberate_v50A`) em torch-XPU e OpenVINO INT8/INT4 (`11.98 it/s` INT8 @512, `12.60 it/s` INT4 @512, `3.15 it/s` INT8 @1024), `channels_last` 1.73× em SD1.5.
+  - **Pendente de validação E2E em GPU Arc física:** arquitetura v2.2.0 completa (`./arc-forge.sh` / `arc-forge.bat`), Flux, Z-Image, MOSS-Image (Qwen3.5-9B Q4), Inpaint, Upscale Spandrel e 2K–4K tiled.
 
-## Gap analysis vs metas da suite
+## Próximos passos (em máquina com Arc B580 / 8GB)
 
-| Meta | Status |
-|---|---|
-| (a) OpenVINO + cache compilado | PARCIAL — IR exportado cacheado em `models/OpenVINO/<hash>/`; falta `CACHE_DIR` p/ blob compilado (recompila kernels a cada load) |
-| (b) SDXL + LoRA + ControlNet | OK no caminho PyTorch XPU. No caminho OpenVINO: quebrado (ver problemas) |
-| (c) UNet INT8 via NNCF | FALTA — zero NNCF no repo |
-| (d) ToMe token merging | OK — tomesd wired (opts `token_merging_ratio`, `backend/misc/tomesd.py`) |
-| (e) Tiled VAE p/ 8GB | OK — auto por GPU (`backend/xpu/config.py`), encode forçado tiled, fallback OOM→tiled, extensão Never-OOM |
-| (f) /v1/images estilo OpenAI | FALTA — só `/sdapi/v1/txt2img` |
-
-## Problemas conhecidos
-
-1. OpenVINO quebrado fim-a-fim: `OpenVINOTextEncoderWrapper` só tem `forward()`, mas o engine acessa `text_encoder.transformer.text_model.embeddings` (`classic_engine.py:85`) → AttributeError na construção. Zero testes cobrem `openvino.py`.
-2. OpenVINO SDXL: wrapper divide `y` errado (passa embedding 1536-dim como time_ids raw [B,6]) — `backend/openvino.py:50-57`. Ignora `control` em silêncio (ControlNet no-op). Carrega pipeline torch inteiro e depois sobrescreve (memória dupla).
-3. `backend/xpu/deep_cache.py` órfão: deliberadamente desligado (cacheia blocos errados — ver `sampling_function.py:441`). Código morto + testes.
-4. `vae_cache`: off por default, call sites atuais = 100% miss (overhead puro se ligado).
-5. Deps sem pin: `openvino`, `optimum-intel`, `torch`. Pillow 9.5.0 velho (CVEs), protobuf 3.20, httpcore 0.15.
-6. Dir `MagicMock/` na raiz = mock de teste vazando p/ filesystem.
-
-## Backlog priorizado
-
-1. Commitar WIP (27 arquivos) — risco de perda de trabalho.
-2. OpenVINO: consertar text encoder wrapper + time_ids SDXL; `ov_config={"CACHE_DIR": ...}` p/ blob compilado; smoke test (gap a, b-OV).
-3. NNCF INT8 no UNet do caminho OV (gap c).
-4. Endpoint `/v1/images/generations` estilo OpenAI sobre a queue existente (gap f).
-5. Decidir deep_cache: reimplementar com blocos deep low-res ou deletar (+ testes).
-6. Bench formal baseline em docs/pt-BR/BENCHMARKS.md (e docs/en/BENCHMARKS.md) (B580, SD1.5 + SDXL).
-7. Pinar openvino/optimum-intel/torch; avaliar bump Pillow.
-
-## Próximas 3 tarefas
-
-1. Commit do WIP em branches lógicos.
-2. Fix OV text encoder + time_ids SDXL + CACHE_DIR.
-3. Baseline de bench preenchido em BENCHMARKS.md.
-
-## Bloqueios
-
-- Bench e validação SDXL/Flux exigem hardware Arc real (B580 disponível; A750 8GB não testado).
-- Decisão pendente: ponte Xe-Diffusion.cpp p/ GGUF low-VRAM (ver DECISIONS.md).
+1. Rodar `python -m pytest tests/ -m "not e2e" -q` no `venv` com PyTorch XPU.
+2. Subir `./arc-forge.sh` (ou `arc-forge.bat`) e validar geração E2E (SDXL, Flux, Z-Image, MOSS-Image, Inpaint, Upscale 2×/4×, 2048×2048).
+3. Atualizar métricas em `docs/pt-BR/BENCHMARKS.md` e `docs/en/BENCHMARKS.md`.

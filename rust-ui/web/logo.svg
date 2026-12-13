@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="af-bg" x1="6" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#18181f"/>
+      <stop offset="100%" stop-color="#09090d"/>
+    </linearGradient>
+    <linearGradient id="af-arc" x1="12" y1="50" x2="54" y2="12" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0284c7"/>
+      <stop offset="55%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#e0f2fe"/>
+    </linearGradient>
+    <linearGradient id="af-prism" x1="20" y1="16" x2="46" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#cbd5e1"/>
+    </linearGradient>
+    <linearGradient id="af-facet" x1="28" y1="30" x2="42" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6366f1"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#af-bg)" stroke="#ffffff" stroke-opacity="0.16" stroke-width="1.5"/>
+  <path d="M13 44C15.5 24 30.5 12 49.5 14" stroke="url(#af-arc)" stroke-width="3.2" stroke-linecap="round"/>
+  <path d="M32 15L46 47H39.2L32 30.2L24.8 47H18L32 15Z" fill="url(#af-prism)"/>
+  <polygon points="32,33 37.5,45 26.5,45" fill="url(#af-facet)" fill-opacity="0.9"/>
+</svg>

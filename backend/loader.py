@@ -4,7 +4,8 @@ import logging
 import importlib
 
 import backend.args
-from backend.diffusion_engine.z_image import ZImage
+from backend.diffusion_engine.z_image import ZImage, GuessZImage
+from backend.diffusion_engine.moss_image import MOSSImage, GuessMOSSImage
 import huggingface_guess
 
 from diffusers import DiffusionPipeline
@@ -26,7 +27,17 @@ from backend.diffusion_engine.flux import Flux
 from backend.diffusion_engine.chroma import Chroma
 
 
-possible_models = [StableDiffusion, StableDiffusion2, StableDiffusionXLRefiner, StableDiffusionXL, StableDiffusion3, Chroma, Flux, ZImage]
+possible_models = [
+    StableDiffusion,
+    StableDiffusion2,
+    StableDiffusionXLRefiner,
+    StableDiffusionXL,
+    StableDiffusion3,
+    Chroma,
+    Flux,
+    ZImage,
+    MOSSImage,
+]
 
 
 logging.getLogger("diffusers").setLevel(logging.ERROR)
@@ -110,7 +121,18 @@ def load_huggingface_component(guess, component_name, lib_name, cls_name, repo_p
             load_state_dict(model, state_dict, log_name=cls_name, ignore_errors=['transformer.encoder.embed_tokens.weight', 'logit_scale'])
 
             return model
-        if cls_name in ['UNet2DConditionModel', 'FluxTransformer2DModel', 'SD3Transformer2DModel', 'ChromaTransformer2DModel']:
+        if component_name.startswith('text_encoder') and cls_name in ['Qwen3Model', 'Qwen3ForCausalLM', 'Qwen2Model', 'Qwen3_5Model', 'Qwen3_5ForCausalLM']:
+            from transformers import AutoConfig, AutoModel
+
+            cfg_dir = config_path if os.path.isdir(config_path) else os.path.join(dir_path, 'huggingface', 'Tongyi-MAI', 'Z-Image', 'text_encoder')
+            config = AutoConfig.from_pretrained(cfg_dir)
+            to_args = dict(device=memory_management.cpu, dtype=memory_management.text_encoder_dtype())
+            with modeling_utils.no_init_weights():
+                model = AutoModel.from_config(config).to(**to_args)
+            if isinstance(state_dict, dict) and len(state_dict) > 0:
+                load_state_dict(model, state_dict, log_name=cls_name)
+            return model
+        if cls_name in ['UNet2DConditionModel', 'FluxTransformer2DModel', 'SD3Transformer2DModel', 'ChromaTransformer2DModel', 'ZImageTransformer2DModel', 'MOSSImageTransformer2DModel']:
             assert isinstance(state_dict, dict) and len(state_dict) > 16, 'You do not have model state dict!'
 
             model_loader = None
@@ -125,6 +147,15 @@ def load_huggingface_component(guess, component_name, lib_name, cls_name, repo_p
             elif cls_name == 'SD3Transformer2DModel':
                 from backend.nn.mmditx import MMDiTX
                 model_loader = lambda c: MMDiTX(**c)
+            elif cls_name in ('ZImageTransformer2DModel', 'MOSSImageTransformer2DModel'):
+                diffusers_mod = importlib.import_module('diffusers')
+                cls = getattr(diffusers_mod, cls_name, None)
+                if cls is None:
+                    raise ImportError(
+                        f"{cls_name} requires a newer diffusers build providing {cls_name}. "
+                        f"Upgrade diffusers or load the model as a diffusers directory via GenericDiffusersEngine."
+                    )
+                model_loader = lambda c: cls(**c) if not hasattr(cls, 'from_config') else cls.from_config(c)
 
             unet_config = guess.unet_config.copy()
             state_dict_parameters = memory_management.state_dict_parameters(state_dict)
@@ -447,40 +478,21 @@ def preprocess_state_dict(sd):
     return sd
 
 
-class GuessZImage:
-    huggingface_repo = 'Tongyi-MAI/Z-Image'
-    unet_target = 'transformer'
-    vae_target = 'vae'
-    unet_key_prefix = ['transformer.']
-    vae_key_prefix = ['vae.']
-
-    class ModelType:
-        name = 'Z_IMAGE'
-    def model_type(self, sd):
-        return self.ModelType()
-    ztsnr = False
-
-    def clip_target(self, sd):
-        return {'qwen': 'text_encoder'}
-
-    def process_vae_state_dict(self, sd):
-        return sd
-
-    def process_clip_state_dict(self, sd):
-        return sd
-
 def split_state_dict(sd, additional_state_dicts: list = None):
     filename = sd if isinstance(sd, str) else ""
     sd = load_torch_file(sd)
-    is_z_image = False
-    if any(k.startswith("transformer.x_embedder") for k in sd) and any(k.startswith("text_encoder.model.embed_tokens") for k in sd):
-        is_z_image = True
-    sd = preprocess_state_dict(sd)
-    guess = huggingface_guess.guess(sd)
-    if is_z_image:
+    is_moss_image = any("moss" in k.lower() for k in list(sd.keys())[:200]) or "moss" in filename.lower()
+    is_z_image = (not is_moss_image) and any(k.startswith("transformer.x_embedder") for k in sd) and any(k.startswith("text_encoder.model.embed_tokens") for k in sd)
+
+    if is_moss_image:
+        guess = GuessMOSSImage()
+    elif is_z_image:
         guess = GuessZImage()
-        if "Turbo" in filename or "turbo" in filename.lower():
+        if "turbo" in filename.lower():
             guess.huggingface_repo = 'Tongyi-MAI/Z-Image-Turbo'
+    else:
+        sd = preprocess_state_dict(sd)
+        guess = huggingface_guess.guess(sd)
 
     if isinstance(additional_state_dicts, list):
         for asd in additional_state_dicts:
@@ -544,20 +556,13 @@ def forge_loader(sd, additional_state_dicts=None):
         state_dicts['text_encoder'] = state_dicts['text_encoder_2']
         del state_dicts['text_encoder_2'] 
 
-    import backend.openvino
-    ov_components = None
-    if backend.openvino.is_enabled():
-        from huggingface_guess import model_list
-        from modules import hashes
-        is_sdxl = isinstance(estimated_config, model_list.SDXL)
-        model_hash = hashes.sha256_from_cache(sd, f"checkpoint/{os.path.basename(sd)}")
-        if not model_hash:
-             model_hash = hashes.sha256(sd, f"checkpoint/{os.path.basename(sd)}")
-        ov_components = backend.openvino.get_components(sd, model_hash, is_sdxl)
-
     repo_name = estimated_config.huggingface_repo
 
     local_path = os.path.join(dir_path, 'huggingface', repo_name)
+    if not os.path.isdir(local_path) and repo_name == 'Tongyi-MAI/Z-Image-Turbo':
+        local_path = os.path.join(dir_path, 'huggingface', 'Tongyi-MAI', 'Z-Image')
+    if not os.path.isdir(local_path) and repo_name == 'OpenMOSS-Team/MOSS-Image':
+        local_path = os.path.join(dir_path, 'huggingface', 'Tongyi-MAI', 'Z-Image')
     config: dict = DiffusionPipeline.load_config(local_path)
     huggingface_components = {}
     for component_name, v in config.items():
@@ -569,10 +574,6 @@ def forge_loader(sd, additional_state_dicts=None):
                 del state_dicts[component_name]
             if component is not None:
                 huggingface_components[component_name] = component
-
-    if ov_components:
-        print("[OpenVINO] Overwriting components with OpenVINO versions.")
-        huggingface_components.update(ov_components)
 
     yaml_config = None
     yaml_config_prediction_type = None
