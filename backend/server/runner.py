@@ -32,6 +32,41 @@ def _repo_root() -> str:
     return os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
+def _evict_forge_stage(patcher: Any, module: Any) -> None:
+    """Unload a Forge ModelPatcher cleanly from memory_management before CPU eviction so future passes reload to XPU."""
+    if patcher is not None:
+        try:
+            from backend import memory_management
+
+            for i in range(len(memory_management.current_loaded_models) - 1, -1, -1):
+                lm = memory_management.current_loaded_models[i]
+                if lm.model is patcher or (module is not None and getattr(lm.model, "model", None) is module):
+                    popped = memory_management.current_loaded_models.pop(i)
+                    popped.model_unload()
+        except Exception:
+            pass
+    StageIsolator.evict_module(module)
+
+
+def _extract_kmodel_conds(cond_obj: Any, device: Any = None):
+    """Map Forge engine conditioning dicts (with `crossattn` / `vector`) to `KModel.apply_model` kwargs (`y`)."""
+    if not isinstance(cond_obj, dict):
+        c = cond_obj.to(device) if (device is not None and hasattr(cond_obj, "to")) else cond_obj
+        return c, {}
+    c_in = cond_obj.get("crossattn")
+    if device is not None and hasattr(c_in, "to"):
+        c_in = c_in.to(device)
+    extra: Dict[str, Any] = {}
+    for k, v in cond_obj.items():
+        if k == "crossattn" or v is None:
+            continue
+        dst_key = "y" if k == "vector" else k
+        if device is not None and hasattr(v, "to"):
+            v = v.to(device)
+        extra[dst_key] = v
+    return c_in, extra
+
+
 class EventBroadcaster:
     """Thread-safe async WebSocket + SSE event hub."""
 
@@ -137,13 +172,19 @@ class XPURunner:
         self.models_dir = models_dir or os.path.join(root, "models")
         self.lora_dir = os.path.join(self.models_dir, "Lora")
         self.shared_dir = os.path.join(self.models_dir, "shared")
+        self.embedding_dir = os.path.join(self.models_dir, "embeddings")
         self.outputs_dir = outputs_dir or os.path.join(root, "outputs")
         self.recipes_path = recipes_path
 
         os.makedirs(self.models_dir, exist_ok=True)
         os.makedirs(self.lora_dir, exist_ok=True)
         os.makedirs(self.shared_dir, exist_ok=True)
+        os.makedirs(self.embedding_dir, exist_ok=True)
         os.makedirs(self.outputs_dir, exist_ok=True)
+
+        from backend import args as backend_args
+
+        backend_args.dynamic_args["embedding_dir"] = self.embedding_dir
 
         self.gpu_lock = threading.Lock()
         self.interrupt_event = threading.Event()
@@ -303,7 +344,17 @@ class XPURunner:
             self.unload_active_model()
             self.broadcaster.emit("status", {"stage": "loading_model", "model": entry["name"], "arch": entry["arch"]})
 
-            if entry["format"] == "diffusers":
+            if entry["arch"] in ("anima", "anima_turbo"):
+                from backend.diffusion_engine.anima import AnimaEngine
+
+                engine = AnimaEngine(
+                    entry["path"],
+                    shared_dir=self.shared_dir,
+                    is_turbo=(entry["arch"] == "anima_turbo"),
+                )
+                engine.load(plan=plan)
+                self.active_engine = engine
+            elif entry["format"] == "diffusers":
                 from backend.diffusion_engine.diffusers_generic import GenericDiffusersEngine
 
                 engine = GenericDiffusersEngine(entry["path"])
@@ -358,9 +409,9 @@ class XPURunner:
                 self.active_engine.unload()
             elif hasattr(self.active_engine, "forge_objects") and self.active_engine.forge_objects is not None:
                 fo = self.active_engine.forge_objects
-                StageIsolator.evict_module(getattr(fo.clip, "cond_stage_model", None) if fo.clip else None)
-                StageIsolator.evict_module(getattr(fo.unet, "model", None) if fo.unet else None)
-                StageIsolator.evict_module(getattr(fo.vae, "first_stage_model", None) if fo.vae else None)
+                _evict_forge_stage(getattr(fo.clip, "patcher", None) if fo.clip else None, getattr(fo.clip, "cond_stage_model", None) if fo.clip else None)
+                _evict_forge_stage(fo.unet, getattr(fo.unet, "model", None) if fo.unet else None)
+                _evict_forge_stage(getattr(fo.vae, "patcher", None) if fo.vae else None, getattr(fo.vae, "first_stage_model", None) if fo.vae else None)
         finally:
             self.active_engine = None
             self.active_model_name = None
@@ -568,11 +619,45 @@ class XPURunner:
                             def _step_cb(pipe, step_idx, timestep, callback_kwargs):
                                 if self.interrupt_event.is_set():
                                     raise InterruptedError("Generation interrupted by user")
+                                kw = callback_kwargs if isinstance(callback_kwargs, dict) else {}
+                                total_s = max(1, int(kw.get("total_steps") or steps))
                                 self.broadcaster.emit(
                                     "progress",
-                                    {"step": step_idx + 1, "total_steps": steps, "progress": round((step_idx + 1) / max(1, steps), 3)},
+                                    {
+                                        "step": step_idx + 1,
+                                        "total_steps": total_s,
+                                        "progress": round((step_idx + 1) / total_s, 3),
+                                    },
                                 )
+                                if self.broadcaster.has_listeners():
+                                    preview_b64 = kw.get("preview_b64")
+                                    if (
+                                        not preview_b64
+                                        and kw.get("latents") is not None
+                                        and (step_idx == 0 or step_idx % max(1, total_s // 8) == 0 or step_idx == total_s - 1)
+                                    ):
+                                        preview_b64 = self._latent_to_preview_b64(kw["latents"])
+                                    if preview_b64:
+                                        self.broadcaster.emit(
+                                            "preview",
+                                            {"image_b64": preview_b64, "step": step_idx + 1, "total_steps": total_s},
+                                        )
                                 return callback_kwargs
+
+                            _step_cb.want_preview = self.broadcaster.has_listeners
+
+                            gen_params = inspect.signature(engine.generate).parameters
+                            extra_kwargs: Dict[str, Any] = {}
+                            if "init_image_b64" in gen_params and req_dict.get("init_image_b64") is not None:
+                                extra_kwargs["init_image_b64"] = req_dict.get("init_image_b64")
+                            if "mask_image_b64" in gen_params and req_dict.get("mask_image_b64") is not None:
+                                extra_kwargs["mask_image_b64"] = req_dict.get("mask_image_b64")
+                            if "denoising_strength" in gen_params and req_dict.get("denoising_strength") is not None:
+                                extra_kwargs["denoising_strength"] = float(req_dict.get("denoising_strength", 0.75))
+                            if "tiled_diffusion" in gen_params:
+                                extra_kwargs["tiled_diffusion"] = bool(plan.tiled_diffusion)
+                            if "diffusion_tile_size" in gen_params:
+                                extra_kwargs["diffusion_tile_size"] = int(plan.diffusion_tile_size)
 
                             for sub_i in range(batch_size):
                                 pil_images.extend(
@@ -585,6 +670,7 @@ class XPURunner:
                                         cfg_scale=cfg_scale,
                                         seed=batch_seed + sub_i,
                                         callback_on_step_end=_step_cb,
+                                        **extra_kwargs,
                                     )
                                 )
                         else:
@@ -624,15 +710,46 @@ class XPURunner:
                                     up_img = up_img.resize((hi_w, hi_h), Image.Resampling.LANCZOS)
                                 upscaled_list.append(up_img)
 
+                            resolved_hi_steps = hires_steps if hires_steps > 0 else max(4, min(14, round(steps * 0.45)))
+                            sched_hi_steps = max(resolved_hi_steps + 1, int(round(resolved_hi_steps / max(0.1, hires_denoise))))
+                            hi_profile = "big_image" if max(hi_w, hi_h) >= 1536 else profile
+                            hi_plan = self.compute_plan(model_name=entry["name"], width=hi_w, height=hi_h, profile=hi_profile)
+                            self.broadcaster.emit("status", {"stage": f"Refining high-res ({hi_w}×{hi_h})…"})
+                            refined_list: List[Image.Image] = []
+
                             if hasattr(engine, "generate"):
-                                pil_images = upscaled_list
+                                gen_params = inspect.signature(engine.generate).parameters
+                                if "init_image_b64" in gen_params and hires_denoise > 0.01:
+                                    use_hi_tiled = bool(hi_plan.tiled_diffusion or (hi_w * hi_h > 1536 * 1536) or max(hi_w, hi_h) >= 2048)
+                                    for up_i, up_img in enumerate(upscaled_list):
+                                        if self.interrupt_event.is_set():
+                                            raise InterruptedError("Generation interrupted by user")
+                                        hi_extra: Dict[str, Any] = {
+                                            "init_image_b64": _encode_image_b64(up_img),
+                                            "mask_image_b64": None,
+                                            "denoising_strength": hires_denoise,
+                                        }
+                                        if "tiled_diffusion" in gen_params:
+                                            hi_extra["tiled_diffusion"] = use_hi_tiled
+                                        if "diffusion_tile_size" in gen_params:
+                                            hi_extra["diffusion_tile_size"] = int(hi_plan.diffusion_tile_size)
+                                        refined_list.extend(
+                                            engine.generate(
+                                                prompt=prompt,
+                                                negative_prompt=negative_prompt,
+                                                width=hi_w,
+                                                height=hi_h,
+                                                steps=sched_hi_steps,
+                                                cfg_scale=cfg_scale,
+                                                seed=batch_seed + up_i,
+                                                callback_on_step_end=_step_cb,
+                                                **hi_extra,
+                                            )
+                                        )
+                                    pil_images = refined_list
+                                else:
+                                    pil_images = upscaled_list
                             else:
-                                resolved_hi_steps = hires_steps if hires_steps > 0 else max(4, min(14, round(steps * 0.45)))
-                                sched_hi_steps = max(resolved_hi_steps + 1, int(round(resolved_hi_steps / max(0.1, hires_denoise))))
-                                hi_profile = "big_image" if max(hi_w, hi_h) >= 1536 else profile
-                                hi_plan = self.compute_plan(model_name=entry["name"], width=hi_w, height=hi_h, profile=hi_profile)
-                                self.broadcaster.emit("status", {"stage": "Refining high-res…"})
-                                refined_list: List[Image.Image] = []
                                 for up_i, up_img in enumerate(upscaled_list):
                                     refined = self._run_forge_engine(
                                         engine=engine,
@@ -712,11 +829,14 @@ class XPURunner:
 
     @staticmethod
     def _latent_to_preview_b64(latent) -> Optional[str]:
-        """Fast ~1ms linear latent->RGB preview for live SSE streaming."""
+        """Fast ~1ms linear latent->RGB preview for live SSE streaming (4ch, 16ch, and 5D video/image latents)."""
         try:
             import torch
 
             x = latent[0].detach().float().cpu()
+            is_5d = x.ndim == 4  # original tensor was (B, C, T, H, W)
+            if is_5d:
+                x = x[:, 0]
             c = x.shape[0]
             if c == 4:
                 weights = torch.tensor(
@@ -728,14 +848,67 @@ class XPURunner:
                     ],
                     dtype=torch.float32,
                 )
-                rgb = torch.einsum("chw,cd->hwc", x, weights)
+                rgb = torch.einsum("chw,cd->hwd", x, weights) + 0.5
+            elif c == 16:
+                if is_5d:
+                    # Wan2.1 / Qwen 16ch latent -> RGB approximate projection
+                    weights = torch.tensor(
+                        [
+                            [-0.1299, -0.1692, 0.2932],
+                            [0.0671, 0.0406, 0.0442],
+                            [0.3568, 0.3148, 0.1743],
+                            [0.0372, -0.2344, -0.1420],
+                            [0.0313, 0.0189, -0.0328],
+                            [0.0296, -0.0956, -0.0665],
+                            [-0.3477, -0.4059, -0.2925],
+                            [0.0166, 0.1902, 0.1975],
+                            [-0.0412, 0.0267, -0.1364],
+                            [-0.1293, 0.0740, 0.1636],
+                            [0.0680, 0.3019, 0.1128],
+                            [0.0032, 0.0581, 0.0639],
+                            [-0.1251, 0.0927, 0.1699],
+                            [0.0060, -0.0633, 0.0005],
+                            [0.3477, 0.2275, 0.2950],
+                            [0.1984, 0.2133, -0.0439],
+                        ],
+                        dtype=torch.float32,
+                    )
+                else:
+                    # Flux / SD3 16ch latent -> RGB approximate projection
+                    weights = torch.tensor(
+                        [
+                            [-0.0346, 0.0244, 0.0681],
+                            [0.0034, 0.0210, 0.0792],
+                            [0.0275, -0.0668, -0.0433],
+                            [-0.0174, 0.0160, 0.0617],
+                            [0.0859, 0.0721, 0.0329],
+                            [0.0004, 0.0383, 0.0115],
+                            [0.0405, 0.0861, 0.0915],
+                            [-0.0236, -0.0185, -0.0259],
+                            [-0.0245, 0.0250, 0.1180],
+                            [0.1008, 0.0755, -0.0421],
+                            [-0.0515, 0.0201, 0.0011],
+                            [0.0428, -0.0012, -0.0036],
+                            [0.0817, 0.0765, 0.0749],
+                            [-0.1264, -0.0522, -0.1102],
+                            [-0.0280, -0.0881, -0.0499],
+                            [-0.1262, -0.0982, -0.0778],
+                        ],
+                        dtype=torch.float32,
+                    )
+                rgb = torch.einsum("chw,cd->hwd", x, weights)
+                lo, hi = rgb.amin(), rgb.amax()
+                if (hi - lo) > 1e-5:
+                    rgb = (rgb - lo) / (hi - lo)
+                else:
+                    rgb = rgb * 0.2 + 0.5
             else:
-                rgb = x[:3].permute(1, 2, 0) * 0.22
-            rgb = ((rgb + 0.5).clamp(0.0, 1.0) * 255.0).round().to(torch.uint8).numpy()
+                rgb = x[:3].permute(1, 2, 0) * 0.22 + 0.5
+            rgb = (rgb.clamp(0.0, 1.0) * 255.0).round().to(torch.uint8).numpy()
             img = Image.fromarray(rgb)
-            img.thumbnail((192, 192), Image.Resampling.BILINEAR)
+            img.thumbnail((384, 384), Image.Resampling.BILINEAR)
             buf = BytesIO()
-            img.save(buf, format="JPEG", quality=75)
+            img.save(buf, format="JPEG", quality=80)
             return base64.b64encode(buf.getvalue()).decode("ascii")
         except Exception:
             return None
@@ -779,7 +952,10 @@ class XPURunner:
                 uncond = engine.get_learned_conditioning([negative_prompt] * batch_size)
 
             if plan.stage_isolation and engine.forge_objects.clip is not None:
-                StageIsolator.evict_module(engine.forge_objects.clip.cond_stage_model)
+                _evict_forge_stage(
+                    getattr(engine.forge_objects.clip, "patcher", None),
+                    getattr(engine.forge_objects.clip, "cond_stage_model", None),
+                )
 
             # 2. Prepare denoiser & optional block offload
             unet = engine.forge_objects.unet
@@ -798,7 +974,20 @@ class XPURunner:
             if init_image_b64:
                 init_pil = _decode_b64_image(init_image_b64).resize((width, height), Image.Resampling.LANCZOS)
                 arr = torch.from_numpy(np.array(init_pil).astype(np.float32) / 255.0).unsqueeze(0).to(device)
-                orig_latents = engine.encode_first_stage(arr.movedim(-1, 1) * 2.0 - 1.0)
+                prev_enc_tiled = memory_management.VAE_ALWAYS_TILED
+                try:
+                    if plan.tiled_vae != "off":
+                        memory_management.VAE_ALWAYS_TILED = True
+                    orig_latents = engine.encode_first_stage(arr.movedim(-1, 1) * 2.0 - 1.0).to(
+                        device=device, dtype=torch.float32
+                    )
+                finally:
+                    memory_management.VAE_ALWAYS_TILED = prev_enc_tiled
+                    if plan.stage_isolation and engine.forge_objects.vae is not None:
+                        _evict_forge_stage(
+                            getattr(engine.forge_objects.vae, "patcher", None),
+                            getattr(engine.forge_objects.vae, "first_stage_model", None),
+                        )
 
             inpaint_mask = None
             if orig_latents is not None and mask_image_b64:
@@ -837,11 +1026,13 @@ class XPURunner:
             # Pre-extract scalar sigmas once to avoid per-step GPU->CPU sync points.
             sigmas_cpu = sigmas.detach().cpu().tolist()
             sampling_prepare(unet, x)
+            c_in, c_extra = _extract_kmodel_conds(cond, device=device)
+            u_in, u_extra = _extract_kmodel_conds(uncond, device=device)
             prev_denoised = None
             sampler_low = sampler.lower()
             try:
                 total_s = len(sigmas_cpu) - 1
-                preview_interval = max(2, total_s // 6)
+                preview_interval = max(1, total_s // 8)
                 for i in range(total_s):
                     if self.interrupt_event.is_set():
                         raise InterruptedError("Generation interrupted by user")
@@ -851,18 +1042,16 @@ class XPURunner:
                     sigma_next_val = float(sigmas_cpu[i + 1])
 
                     def _step_denoise(tile_x, _coords):
-                        c_in = cond.get("crossattn") if isinstance(cond, dict) else cond
-                        u_in = uncond.get("crossattn") if isinstance(uncond, dict) else uncond
-                        extra = {k: v for k, v in cond.items() if k != "crossattn"} if isinstance(cond, dict) else {}
-                        denoised_c = k_model.apply_model(tile_x, sigma.expand(tile_x.shape[0]), c_crossattn=c_in, **extra)
+                        denoised_c = k_model.apply_model(tile_x, sigma.expand(tile_x.shape[0]), c_crossattn=c_in, **c_extra)
                         if cfg_scale != 1.0 and u_in is not None:
-                            denoised_u = k_model.apply_model(tile_x, sigma.expand(tile_x.shape[0]), c_crossattn=u_in, **extra)
+                            denoised_u = k_model.apply_model(tile_x, sigma.expand(tile_x.shape[0]), c_crossattn=u_in, **u_extra)
                             return denoised_u + cfg_scale * (denoised_c - denoised_u)
                         return denoised_c
 
                     if plan.tiled_diffusion:
-                        tile_lat = max(32, plan.diffusion_tile_size // downscale)
-                        denoised = tiled_denoise_step(x, _step_denoise, tile_latent_size=tile_lat, overlap=max(8, tile_lat // 8))
+                        tile_lat = max(32, ((plan.diffusion_tile_size // downscale) // 2) * 2)
+                        tile_ov = max(8, ((tile_lat // 8) // 2) * 2)
+                        denoised = tiled_denoise_step(x, _step_denoise, tile_latent_size=tile_lat, overlap=tile_ov)
                     else:
                         denoised = _step_denoise(x, (0, lh, 0, lw))
 
@@ -906,12 +1095,12 @@ class XPURunner:
                     if self.broadcaster.has_listeners() and (i % preview_interval == 0 or i == total_s - 1):
                         preview_b64 = self._latent_to_preview_b64(denoised)
                         if preview_b64:
-                            self.broadcaster.emit("preview", {"image_b64": preview_b64, "step": i + 1})
+                            self.broadcaster.emit("preview", {"image_b64": preview_b64, "step": i + 1, "total_steps": total_s})
             finally:
                 sampling_cleanup(unet)
 
             if plan.stage_isolation:
-                StageIsolator.evict_module(getattr(unet, "model", None))
+                _evict_forge_stage(unet, getattr(unet, "model", None))
 
             # 3. VAE Decode (single-pass tiled for big images / low VRAM)
             prev_tiled = memory_management.VAE_ALWAYS_TILED
@@ -922,7 +1111,10 @@ class XPURunner:
             finally:
                 memory_management.VAE_ALWAYS_TILED = prev_tiled
                 if plan.stage_isolation and engine.forge_objects.vae is not None:
-                    StageIsolator.evict_module(engine.forge_objects.vae.first_stage_model)
+                    _evict_forge_stage(
+                        getattr(engine.forge_objects.vae, "patcher", None),
+                        getattr(engine.forge_objects.vae, "first_stage_model", None),
+                    )
 
             decoded = ((decoded.clamp(-1.0, 1.0) + 1.0) * 0.5 * 255.0).round().to(torch.uint8).cpu()
         results: List[Image.Image] = []

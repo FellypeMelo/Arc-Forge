@@ -83,12 +83,18 @@ def classify_model_keys(
 
     # Metadata hints
     arch_hint = str(meta.get("modelspec.architecture", "") or meta.get("ss_base_model_version", "")).lower()
+    if "anima" in arch_hint or "anima" in fname_lower:
+        return "anima_turbo" if ("turbo" in fname_lower or "turbo" in arch_hint) else "anima"
     if "moss" in arch_hint or "moss" in fname_lower:
         return "moss_image"
     if "z-image-turbo" in fname_lower or "z_image_turbo" in fname_lower:
         return "z_image_turbo"
     if "z-image" in fname_lower or "z_image" in fname_lower or "zimage" in fname_lower:
         return "z_image"
+
+    # Anima 2B (Cosmos-DiT + llm_adapter) markers
+    if any("llm_adapter." in k for k in key_list) and any("adaln_modulation_self_attn." in k for k in key_list):
+        return "anima_turbo" if "turbo" in fname_lower else "anima"
 
     # MOSS-Image markers (5B single-stream DiT + Qwen3.5 or flux2 VAE)
     if any("moss" in k.lower() for k in key_list[:200]) or (
@@ -154,11 +160,11 @@ def resolve_model_recipe(arch: str, filename: str, recipes: dict) -> dict:
     recipe = dict(recipes.get(arch, recipes.get("diffusers_generic", {})))
     low = (filename or "").lower()
     turbo_tokens = ("turbo", "lightning", "schnell", "lcm", "hyper", "dmd", "2step", "4step", "6step", "8step")
-    is_turbo = arch in ("flux_schnell", "z_image_turbo") or any(tok in low for tok in turbo_tokens)
+    is_turbo = arch in ("flux_schnell", "z_image_turbo", "anima_turbo") or any(tok in low for tok in turbo_tokens)
 
     if is_turbo:
         recipe["speed_class"] = "turbo"
-        if arch not in ("flux_schnell", "z_image_turbo"):
+        if arch not in ("flux_schnell", "z_image_turbo", "anima_turbo"):
             if "2step" in low:
                 steps = 2
             elif "4step" in low or "turbo" in low or "dmd" in low or "schnell" in low:
@@ -237,20 +243,28 @@ def scan_models(
 
     for root, dirs, files in os.walk(models_dir):
         rel = os.path.relpath(root, models_dir)
-        # Skip shared dependencies, Lora, VAE-approx, VAE, ControlNet
+        # Skip shared dependencies, Lora, VAE-approx, VAE, ControlNet, embeddings
         top_part = rel.split(os.sep)[0] if rel != "." else ""
-        if top_part in ("shared", "Lora", "VAE-approx", "VAE", "ControlNet"):
+        if top_part in ("shared", "Lora", "VAE-approx", "VAE", "ControlNet", "embeddings"):
             dirs[:] = []
             continue
 
-        # Diffusers folder detection
-        if "model_index.json" in files:
+        # Diffusers folder detection (standard or modular pipeline)
+        idx_file = (
+            "modular_model_index.json"
+            if "modular_model_index.json" in files
+            else ("model_index.json" if "model_index.json" in files else None)
+        )
+        if idx_file is not None:
             arch = "diffusers_generic"
             try:
-                with open(os.path.join(root, "model_index.json"), "r", encoding="utf-8") as f:
+                with open(os.path.join(root, idx_file), "r", encoding="utf-8") as f:
                     idx = json.load(f)
                 cls_name = str(idx.get("_class_name", "")).lower()
-                if "moss" in cls_name:
+                root_lower = root.lower()
+                if "anima" in cls_name or "anima" in root_lower:
+                    arch = "anima_turbo" if "turbo" in root_lower else "anima"
+                elif "moss" in cls_name:
                     arch = "moss_image"
                 elif "zimage" in cls_name:
                     arch = "z_image"

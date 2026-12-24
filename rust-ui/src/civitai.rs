@@ -17,6 +17,7 @@ use std::{
     },
     time::Duration,
 };
+use crate::secrets::SecretStore;
 use tokio::{io::AsyncWriteExt, sync::RwLock};
 
 static NEXT_JOB_ID: AtomicU64 = AtomicU64::new(1);
@@ -25,12 +26,19 @@ static NEXT_JOB_ID: AtomicU64 = AtomicU64::new(1);
 pub struct CivitaiState {
     pub client: Client,
     pub models_dir: PathBuf,
+    pub secrets: SecretStore,
     pub downloads: Arc<RwLock<HashMap<String, DownloadJob>>>,
     pub cancel_flags: Arc<RwLock<HashMap<String, Arc<AtomicBool>>>>,
 }
 
 impl CivitaiState {
+    #[cfg(test)]
     pub fn new(models_dir: PathBuf) -> anyhow::Result<Self> {
+        let env_path = crate::secrets::default_env_path(&models_dir);
+        Self::with_secrets(models_dir, SecretStore::load(env_path))
+    }
+
+    pub fn with_secrets(models_dir: PathBuf, secrets: SecretStore) -> anyhow::Result<Self> {
         let client = Client::builder()
             .timeout(Duration::from_secs(3600))
             .user_agent("Arc-Forge/2.2 (XPU Studio)")
@@ -38,9 +46,19 @@ impl CivitaiState {
         Ok(Self {
             client,
             models_dir,
+            secrets,
             downloads: Arc::new(RwLock::new(HashMap::new())),
             cancel_flags: Arc::new(RwLock::new(HashMap::new())),
         })
+    }
+
+    pub fn resolve_key(&self, explicit: Option<&str>) -> Option<String> {
+        if let Some(k) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
+            return Some(k.to_string());
+        }
+        self.secrets
+            .civitai_api_key()
+            .or_else(|| resolve_api_key(None))
     }
 }
 
@@ -69,6 +87,7 @@ pub struct CivitaiModelsQuery {
     pub tag: Option<String>,
     pub sort: Option<String>,
     pub page: Option<u32>,
+    pub cursor: Option<String>,
     pub limit: Option<u32>,
     pub nsfw: Option<String>,
 }
@@ -85,6 +104,7 @@ pub struct CivitaiDownloadReq {
     pub version_id: u64,
     pub filename: String,
     pub model_type: Option<String>,
+    pub download_url: Option<String>,
     pub api_key: Option<String>,
     pub overwrite: Option<bool>,
 }
@@ -128,9 +148,49 @@ pub fn sanitize_filename(raw: &str) -> Result<String, &'static str> {
 pub fn target_subdir(model_type: &str) -> &'static str {
     match model_type.trim().to_ascii_lowercase().as_str() {
         "lora" | "locon" | "dora" => "Lora",
+        "textualinversion" | "embedding" | "embeddings" => "embeddings",
         "upscaler" => "ESRGAN",
         "vae" => "VAE",
         _ => "Stable-diffusion",
+    }
+}
+
+pub fn strip_html_summary(html: &str, max_chars: usize) -> Option<String> {
+    if html.trim().is_empty() {
+        return None;
+    }
+    let mut out = String::with_capacity(html.len().min(max_chars * 2));
+    let mut in_tag = false;
+    for ch in html.chars() {
+        match ch {
+            '<' => {
+                in_tag = true;
+                if !out.ends_with(' ') {
+                    out.push(' ');
+                }
+            }
+            '>' => in_tag = false,
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    let decoded = out
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&nbsp;", " ");
+    let collapsed: String = decoded.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        return None;
+    }
+    let count = collapsed.chars().count();
+    if count <= max_chars {
+        Some(collapsed)
+    } else {
+        let head: String = collapsed.chars().take(max_chars.saturating_sub(1)).collect();
+        Some(format!("{}…", head.trim_end()))
     }
 }
 
@@ -150,6 +210,16 @@ pub fn compact_civitai_model(item: &Value) -> Value {
         .and_then(|s| s.get("rating"))
         .cloned()
         .unwrap_or(Value::Null);
+    let creator = item
+        .pointer("/creator/username")
+        .cloned()
+        .unwrap_or(Value::Null);
+    let description_text = item
+        .get("description")
+        .and_then(|v| v.as_str())
+        .and_then(|s| strip_html_summary(s, 480))
+        .map(Value::String)
+        .unwrap_or(Value::Null);
 
     let versions: Vec<Value> = item
         .get("modelVersions")
@@ -164,10 +234,13 @@ pub fn compact_civitai_model(item: &Value) -> Value {
                         .and_then(|imgs| {
                             imgs.iter()
                                 .find(|im| {
-                                    im.get("url")
+                                    let is_video = im.get("type").and_then(|t| t.as_str()) == Some("video");
+                                    let url_ok = im
+                                        .get("url")
                                         .and_then(|u| u.as_str())
                                         .map(|s| !s.ends_with(".mp4") && !s.ends_with(".webm"))
-                                        .unwrap_or(false)
+                                        .unwrap_or(false);
+                                    !is_video && url_ok
                                 })
                                 .or_else(|| imgs.first())
                         })
@@ -196,6 +269,10 @@ pub fn compact_civitai_model(item: &Value) -> Value {
                                         "primary": f.get("primary").and_then(|b| b.as_bool()).unwrap_or(false),
                                         "size_mb": size_mb,
                                         "sha256": sha256,
+                                        "download_url": f.get("downloadUrl").cloned().unwrap_or(Value::Null),
+                                        "format": f.pointer("/metadata/format").cloned().unwrap_or(Value::Null),
+                                        "fp": f.pointer("/metadata/fp").cloned().unwrap_or(Value::Null),
+                                        "size": f.pointer("/metadata/size").cloned().unwrap_or(Value::Null),
                                     })
                                 })
                                 .collect()
@@ -220,6 +297,8 @@ pub fn compact_civitai_model(item: &Value) -> Value {
         "name": item.get("name").cloned().unwrap_or(Value::Null),
         "type": item.get("type").cloned().unwrap_or(Value::Null),
         "nsfw": item.get("nsfw").and_then(|b| b.as_bool()).unwrap_or(false),
+        "creator": creator,
+        "description_text": description_text,
         "tags": tags,
         "downloads": downloads,
         "rating": rating,
@@ -238,6 +317,102 @@ fn err_json(status: StatusCode, msg: &str, open_url: Option<&str>) -> (StatusCod
     }
 }
 
+pub fn extract_upstream_error(body: &str) -> Option<String> {
+    let parsed = serde_json::from_str::<Value>(body).ok()?;
+    let raw = parsed
+        .get("message")
+        .and_then(Value::as_str)
+        .or_else(|| parsed.get("error").and_then(Value::as_str))
+        .or_else(|| parsed.pointer("/error/message").and_then(Value::as_str))?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let truncated: String = trimmed.chars().take(240).collect();
+    Some(truncated)
+}
+
+pub fn extract_next_cursor(parsed: &Value) -> Option<String> {
+    match parsed.pointer("/metadata/nextCursor") {
+        Some(Value::String(s)) => {
+            let t = s.trim();
+            if t.is_empty() {
+                None
+            } else {
+                Some(t.to_string())
+            }
+        }
+        Some(Value::Number(n)) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+pub fn build_search_params(q: &CivitaiModelsQuery) -> Vec<(&'static str, String)> {
+    let limit = q.limit.unwrap_or(20).clamp(1, 50);
+    let sort = q
+        .sort
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Most Downloaded");
+    let query_str = q.query.as_deref().unwrap_or("").trim();
+    let cursor_str = q.cursor.as_deref().map(str::trim).filter(|s| !s.is_empty());
+
+    let mut params: Vec<(&'static str, String)> = vec![
+        ("limit", limit.to_string()),
+        ("sort", sort.to_string()),
+    ];
+    if !query_str.is_empty() {
+        params.push(("query", query_str.to_string()));
+    }
+    if let Some(cursor) = cursor_str {
+        params.push(("cursor", cursor.to_string()));
+    } else if query_str.is_empty() {
+        if let Some(page) = q.page.filter(|&p| p > 1) {
+            params.push(("page", page.to_string()));
+        }
+    }
+    if let Some(t) = q.types.as_deref().map(str::trim).filter(|s| !s.is_empty() && *s != "All") {
+        params.push(("types", t.to_string()));
+    }
+    if let Some(bm) = q.base_models.as_deref().map(str::trim).filter(|s| !s.is_empty() && *s != "All") {
+        params.push(("baseModels", bm.to_string()));
+    }
+    if let Some(tag) = q.tag.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        params.push(("tag", tag.to_string()));
+    }
+    if let Some(n) = q.nsfw.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        params.push(("nsfw", n.to_string()));
+    }
+    params
+}
+
+pub fn resolve_download_url(
+    host: &str,
+    version_id: u64,
+    download_url: Option<&str>,
+) -> Result<String, &'static str> {
+    let Some(raw) = download_url.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(format!("https://{host}/api/download/models/{version_id}"));
+    };
+    let parsed = reqwest::Url::parse(raw).map_err(|_| "Invalid Civitai download URL")?;
+    if parsed.scheme() != "https" {
+        return Err("Invalid Civitai download URL");
+    }
+    match parsed.host_str() {
+        Some("civitai.com") | Some("civitai.red") => {}
+        _ => return Err("Invalid Civitai download URL"),
+    }
+    if !parsed.path().starts_with("/api/download/models/") {
+        return Err("Invalid Civitai download URL");
+    }
+    Ok(parsed.to_string())
+}
+
+pub fn part_file_path(dest_dir: &Path, filename: &str) -> PathBuf {
+    dest_dir.join(format!("{filename}.part"))
+}
+
 impl CivitaiState {
     async fn fetch_civitai_json(
         &self,
@@ -251,7 +426,7 @@ impl CivitaiState {
         if !params.is_empty() {
             req = req.query(params);
         }
-        if let Some(key) = resolve_api_key(api_key) {
+        if let Some(key) = self.resolve_key(api_key) {
             req = req.bearer_auth(key);
         }
 
@@ -277,8 +452,14 @@ impl CivitaiState {
         })?;
 
         if !status.is_success() || content_type.contains("text/html") || body.trim_start().starts_with('<') {
-            let hint = if status.as_u16() == 403 || status.as_u16() == 429 || body.trim_start().starts_with('<') {
-                format!("{host} returned HTTP {status} (rate limit or browser verification). Open the site directly or add a Civitai API key.")
+            let detail = extract_upstream_error(&body);
+            let hint = if status.as_u16() == 403 || status.as_u16() == 429 || content_type.contains("text/html") || body.trim_start().starts_with('<') {
+                match detail {
+                    Some(d) => format!("{host} returned HTTP {status} ({d}). Open the site directly or add a Civitai API key."),
+                    None => format!("{host} returned HTTP {status} (rate limit or browser verification). Open the site directly or add a Civitai API key."),
+                }
+            } else if let Some(d) = detail {
+                format!("{host} returned HTTP {status}: {d}")
             } else {
                 format!("{host} returned HTTP {status}.")
             };
@@ -302,9 +483,6 @@ impl CivitaiState {
         let host = resolve_host(q.source.as_deref().unwrap_or("civitai.com"))
             .map_err(|e| err_json(StatusCode::BAD_REQUEST, e, None))?;
 
-        let page = q.page.unwrap_or(1).max(1);
-        let limit = q.limit.unwrap_or(20).clamp(1, 50);
-        let sort = q.sort.as_deref().unwrap_or("Most Downloaded");
         let query_str = q.query.as_deref().unwrap_or("").trim();
         let open_url = if query_str.is_empty() {
             format!("https://{host}/models")
@@ -312,37 +490,19 @@ impl CivitaiState {
             format!("https://{host}/search/models?query={}", url_encode(query_str))
         };
 
-        let mut params: Vec<(&str, String)> = vec![
-            ("page", page.to_string()),
-            ("limit", limit.to_string()),
-            ("sort", sort.to_string()),
-        ];
-        if !query_str.is_empty() {
-            params.push(("query", query_str.to_string()));
-        }
-        if let Some(t) = q.types.as_deref().map(str::trim).filter(|s| !s.is_empty() && *s != "All") {
-            params.push(("types", t.to_string()));
-        }
-        if let Some(bm) = q.base_models.as_deref().map(str::trim).filter(|s| !s.is_empty() && *s != "All") {
-            params.push(("baseModels", bm.to_string()));
-        }
-        if let Some(tag) = q.tag.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            params.push(("tag", tag.to_string()));
-        }
-        if let Some(n) = q.nsfw.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            params.push(("nsfw", n.to_string()));
-        }
-
+        let params = build_search_params(q);
         let api_url = format!("https://{host}/api/v1/models");
         let parsed = self
             .fetch_civitai_json(host, &api_url, &params, api_key, &open_url)
             .await?;
+        let next_cursor = extract_next_cursor(&parsed);
 
         Ok(json!({
             "source": host,
             "open_url": open_url,
             "items": parsed.get("items").cloned().unwrap_or_else(|| json!([])),
             "metadata": parsed.get("metadata").cloned().unwrap_or_else(|| json!({})),
+            "next_cursor": next_cursor,
         }))
     }
 
@@ -387,6 +547,8 @@ impl CivitaiState {
         if req.version_id == 0 {
             return Err(err_json(StatusCode::BAD_REQUEST, "Invalid version_id", None));
         }
+        let download_url = resolve_download_url(&host, req.version_id, req.download_url.as_deref())
+            .map_err(|e| err_json(StatusCode::BAD_REQUEST, e, None))?;
 
         let subdir = target_subdir(req.model_type.as_deref().unwrap_or("Checkpoint")).to_string();
         let dest_dir = self.models_dir.join(&subdir);
@@ -431,18 +593,16 @@ impl CivitaiState {
         let downloads = self.downloads.clone();
         let cancel_flags = self.cancel_flags.clone();
         let client = self.client.clone();
-        let api_key = resolve_api_key(req.api_key.as_deref());
-        let version_id = req.version_id;
+        let api_key = self.resolve_key(req.api_key.as_deref());
 
         tokio::spawn(async move {
-            let part_path = dest_path.with_extension(format!("{}.part", filename));
+            let part_path = part_file_path(&dest_dir, &filename);
             let existing_len = tokio::fs::metadata(&part_path)
                 .await
                 .map(|m| m.len())
                 .unwrap_or(0);
 
-            let url = format!("https://{host}/api/download/models/{version_id}");
-            let mut http_req = client.get(&url);
+            let mut http_req = client.get(&download_url);
             if let Some(ref key) = api_key {
                 http_req = http_req.bearer_auth(key);
             }
@@ -463,10 +623,13 @@ impl CivitaiState {
                     .unwrap_or("")
                     .to_ascii_lowercase();
                 if !status.is_success() || ct.contains("text/html") {
-                    return Err((
-                        false,
-                        format!("Download rejected by {host} (HTTP {status}). Check API key or open in browser."),
-                    ));
+                    let err_body = resp.text().await.unwrap_or_default();
+                    let detail = extract_upstream_error(&err_body);
+                    let msg = match detail {
+                        Some(d) => format!("Download rejected by {host} (HTTP {status}): {d}"),
+                        None => format!("Download rejected by {host} (HTTP {status}). Check API key or open in browser."),
+                    };
+                    return Err((false, msg));
                 }
 
                 let resumed = status == reqwest::StatusCode::PARTIAL_CONTENT && existing_len > 0;
@@ -609,8 +772,15 @@ pub async fn get_civitai_model(
 
 pub async fn start_civitai_download(
     State(state): State<CivitaiState>,
-    Json(req): Json<CivitaiDownloadReq>,
+    headers: HeaderMap,
+    Json(mut req): Json<CivitaiDownloadReq>,
 ) -> Response {
+    if req.api_key.as_deref().map(str::trim).filter(|s| !s.is_empty()).is_none() {
+        req.api_key = headers
+            .get("x-civitai-api-key")
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.to_string());
+    }
     match state.start_download(req).await {
         Ok(job) => (StatusCode::ACCEPTED, Json(job)).into_response(),
         Err((status, payload)) => (status, Json(payload)).into_response(),
@@ -672,6 +842,8 @@ mod tests {
     fn maps_model_types_to_expected_folders() {
         assert_eq!(target_subdir("LORA"), "Lora");
         assert_eq!(target_subdir("LoCon"), "Lora");
+        assert_eq!(target_subdir("TextualInversion"), "embeddings");
+        assert_eq!(target_subdir("embedding"), "embeddings");
         assert_eq!(target_subdir("Upscaler"), "ESRGAN");
         assert_eq!(target_subdir("VAE"), "VAE");
         assert_eq!(target_subdir("Checkpoint"), "Stable-diffusion");
@@ -724,5 +896,113 @@ mod tests {
     #[test]
     fn resolves_explicit_api_key_over_env() {
         assert_eq!(resolve_api_key(Some("  explicit_key  ")).as_deref(), Some("explicit_key"));
+    }
+
+    #[test]
+    fn build_search_params_uses_cursor_and_omits_page_with_query() {
+        let q = CivitaiModelsQuery {
+            query: Some("sdxl".to_string()),
+            page: Some(2),
+            limit: Some(20),
+            sort: Some("Most Downloaded".to_string()),
+            ..Default::default()
+        };
+        let params = build_search_params(&q);
+        assert!(params.iter().any(|(k, v)| *k == "query" && v == "sdxl"));
+        assert!(!params.iter().any(|(k, _)| *k == "page"));
+
+        let q_cur = CivitaiModelsQuery {
+            cursor: Some("123|456".to_string()),
+            page: Some(3),
+            ..Default::default()
+        };
+        let cur_params = build_search_params(&q_cur);
+        assert!(cur_params.iter().any(|(k, v)| *k == "cursor" && v == "123|456"));
+        assert!(!cur_params.iter().any(|(k, _)| *k == "page"));
+
+        let q_default = CivitaiModelsQuery {
+            page: Some(1),
+            ..Default::default()
+        };
+        let def_params = build_search_params(&q_default);
+        assert!(!def_params.iter().any(|(k, _)| *k == "page"));
+    }
+
+    #[test]
+    fn extracts_upstream_error_messages_and_ignores_html() {
+        assert_eq!(
+            extract_upstream_error(r#"{"error":"Unauthorized","message":"Login required"}"#).as_deref(),
+            Some("Login required")
+        );
+        assert_eq!(
+            extract_upstream_error(r#"{"error":"Cannot use page param with query search."}"#).as_deref(),
+            Some("Cannot use page param with query search.")
+        );
+        assert_eq!(extract_upstream_error("<html><body>Blocked</body></html>"), None);
+    }
+
+    #[test]
+    fn validates_download_url_against_civitai_hosts() {
+        assert_eq!(
+            resolve_download_url("civitai.com", 501240, None).unwrap(),
+            "https://civitai.com/api/download/models/501240"
+        );
+        assert_eq!(
+            resolve_download_url(
+                "civitai.com",
+                501240,
+                Some("https://civitai.com/api/download/models/501240?fileId=418901"),
+            )
+            .unwrap(),
+            "https://civitai.com/api/download/models/501240?fileId=418901"
+        );
+        assert!(resolve_download_url("civitai.com", 501240, Some("https://evil.example/file")).is_err());
+        assert!(resolve_download_url("civitai.com", 501240, Some("http://civitai.com/api/download/models/1")).is_err());
+        assert!(resolve_download_url("civitai.com", 501240, Some("https://civitai.com/models/4201")).is_err());
+    }
+
+    #[test]
+    fn part_file_path_appends_single_part_suffix() {
+        let p = part_file_path(Path::new("models/Stable-diffusion"), "sdxl.safetensors");
+        assert_eq!(p, PathBuf::from("models/Stable-diffusion").join("sdxl.safetensors.part"));
+    }
+
+    #[test]
+    fn strips_html_and_preserves_enriched_compact_fields() {
+        assert_eq!(
+            strip_html_summary("<p>Use <strong>DPM++ 2M</strong> &amp; 25 steps.</p>", 100).as_deref(),
+            Some("Use DPM++ 2M & 25 steps.")
+        );
+        let raw = json!({
+            "id": 99,
+            "name": "TestModel",
+            "type": "Checkpoint",
+            "creator": { "username": "alice" },
+            "description": "<p>Sampler: Euler a, CFG 7</p>",
+            "modelVersions": [{
+                "id": 1001,
+                "name": "v1",
+                "baseModel": "SDXL 1.0",
+                "images": [
+                    { "url": "https://cdn.example/clip.mp4", "type": "video" },
+                    { "url": "https://cdn.example/still.jpeg", "type": "image" }
+                ],
+                "files": [{
+                    "name": "test_v1.safetensors",
+                    "primary": true,
+                    "sizeKB": 2048.0,
+                    "downloadUrl": "https://civitai.com/api/download/models/1001",
+                    "metadata": { "format": "SafeTensor", "fp": "fp16", "size": "pruned" },
+                    "hashes": { "SHA256": "ABC" }
+                }]
+            }]
+        });
+        let c = compact_civitai_model(&raw);
+        assert_eq!(c["creator"], "alice");
+        assert_eq!(c["description_text"], "Sampler: Euler a, CFG 7");
+        assert_eq!(c["versions"][0]["preview_url"], "https://cdn.example/still.jpeg");
+        assert_eq!(c["versions"][0]["files"][0]["format"], "SafeTensor");
+        assert_eq!(c["versions"][0]["files"][0]["fp"], "fp16");
+        assert_eq!(c["versions"][0]["files"][0]["download_url"], "https://civitai.com/api/download/models/1001");
     }
 }

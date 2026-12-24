@@ -70,6 +70,8 @@ pub async fn proxy_handler(State(state): State<ProxyState>, req: Request) -> Res
             .status(status)
             .header(header::CONTENT_TYPE, "text/event-stream")
             .header(header::CACHE_CONTROL, "no-cache")
+            .header("x-accel-buffering", "no")
+            .header(header::CONNECTION, "keep-alive")
             .body(Body::from_stream(stream))
             .unwrap_or_else(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Stream error").into_response());
     }

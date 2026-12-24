@@ -61,7 +61,7 @@ def plan_generation(
     profile_norm = (profile or "auto").lower()
     reasons: List[str] = []
 
-    is_big_image = max(width, height) >= 1536 or (width * height) >= (1536 * 1536)
+    is_big_image = max(width, height) >= 2048 or (width * height) > (1536 * 1536)
     tiled_diffusion = is_big_image or profile_norm == "big_image"
     diffusion_tile_size = 768 if arch_norm == "sd15" else 1024
     if tiled_diffusion:

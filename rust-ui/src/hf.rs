@@ -17,6 +17,7 @@ use std::{
     },
     time::Duration,
 };
+use crate::secrets::SecretStore;
 use tokio::{io::AsyncWriteExt, sync::RwLock};
 
 static NEXT_HF_JOB_ID: AtomicU64 = AtomicU64::new(1);
@@ -25,12 +26,19 @@ static NEXT_HF_JOB_ID: AtomicU64 = AtomicU64::new(1);
 pub struct HfState {
     pub client: Client,
     pub models_dir: PathBuf,
+    pub secrets: SecretStore,
     pub downloads: Arc<RwLock<HashMap<String, HfDownloadJob>>>,
     pub cancel_flags: Arc<RwLock<HashMap<String, Arc<AtomicBool>>>>,
 }
 
 impl HfState {
+    #[cfg(test)]
     pub fn new(models_dir: PathBuf) -> anyhow::Result<Self> {
+        let env_path = crate::secrets::default_env_path(&models_dir);
+        Self::with_secrets(models_dir, SecretStore::load(env_path))
+    }
+
+    pub fn with_secrets(models_dir: PathBuf, secrets: SecretStore) -> anyhow::Result<Self> {
         let client = Client::builder()
             .timeout(Duration::from_secs(3600))
             .user_agent("Arc-Forge/2.2 (XPU Studio)")
@@ -38,9 +46,19 @@ impl HfState {
         Ok(Self {
             client,
             models_dir,
+            secrets,
             downloads: Arc::new(RwLock::new(HashMap::new())),
             cancel_flags: Arc::new(RwLock::new(HashMap::new())),
         })
+    }
+
+    pub fn resolve_token(&self, explicit: Option<&str>) -> Option<String> {
+        if let Some(t) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
+            return Some(t.to_string());
+        }
+        self.secrets
+            .hf_token()
+            .or_else(|| resolve_hf_token(None))
     }
 }
 
@@ -205,7 +223,7 @@ impl HfState {
         }
 
         let mut req = self.client.get("https://huggingface.co/api/models").query(&params);
-        if let Some(tok) = resolve_hf_token(token) {
+        if let Some(tok) = self.resolve_token(token) {
             req = req.bearer_auth(tok);
         }
 
@@ -262,7 +280,7 @@ impl HfState {
 
         let url = format!("https://huggingface.co/api/models/{repo}/tree/{rev}?recursive=true");
         let mut req = self.client.get(&url);
-        if let Some(tok) = resolve_hf_token(token) {
+        if let Some(tok) = self.resolve_token(token) {
             req = req.bearer_auth(tok);
         }
 
@@ -367,7 +385,7 @@ impl HfState {
         let downloads = self.downloads.clone();
         let cancel_flags = self.cancel_flags.clone();
         let client = self.client.clone();
-        let token = resolve_hf_token(req.token.as_deref());
+        let token = self.resolve_token(req.token.as_deref());
 
         tokio::spawn(async move {
             let part_path = dest_path.with_extension(format!("{}.part", filename));

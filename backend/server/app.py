@@ -81,7 +81,7 @@ def create_app(runner: Optional[XPURunner] = None) -> FastAPI:
         try:
             return state_runner.upscale(req.model_dump())
         except Exception as e:
-            raise HTTPException(status_code=500, detail=str(e))
+            raise HTTPException(status_code=500, detail=str(e) or repr(e))
 
     @app.post("/api/v1/plan")
     def plan(req: PlanRequest):
@@ -108,14 +108,14 @@ def create_app(runner: Optional[XPURunner] = None) -> FastAPI:
         except FileNotFoundError as e:
             raise HTTPException(status_code=404, detail=str(e))
         except Exception as e:
-            raise HTTPException(status_code=500, detail=str(e))
+            raise HTTPException(status_code=500, detail=str(e) or repr(e))
 
     @app.post("/api/v1/models/unload")
     def unload_model():
         try:
             return state_runner.unload_model()
         except Exception as e:
-            raise HTTPException(status_code=500, detail=str(e))
+            raise HTTPException(status_code=500, detail=str(e) or repr(e))
 
     @app.post("/api/v1/models/download")
     def download_dep(req: DependencyDownloadRequest):
@@ -134,7 +134,7 @@ def create_app(runner: Optional[XPURunner] = None) -> FastAPI:
         except InterruptedError as e:
             raise HTTPException(status_code=499, detail=str(e))
         except Exception as e:
-            raise HTTPException(status_code=500, detail=str(e))
+            raise HTTPException(status_code=500, detail=str(e) or repr(e))
 
     @app.post("/v1/images/generations")
     def openai_images_generations(req: OpenAIImageRequest):
@@ -165,7 +165,7 @@ def create_app(runner: Optional[XPURunner] = None) -> FastAPI:
         except FileNotFoundError as e:
             raise HTTPException(status_code=404, detail=str(e))
         except Exception as e:
-            raise HTTPException(status_code=500, detail=str(e))
+            raise HTTPException(status_code=500, detail=str(e) or repr(e))
 
     @app.post("/api/v1/interrupt")
     def interrupt():

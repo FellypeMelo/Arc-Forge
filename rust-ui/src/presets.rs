@@ -36,6 +36,10 @@ pub struct Preset {
     pub vram_profile: String,
     #[serde(default)]
     pub negative_prompt: String,
+    #[serde(default)]
+    pub prompt_prefix: String,
+    #[serde(default)]
+    pub prompt_suffix: String,
     #[serde(default = "default_one")]
     pub upscale_factor: f64,
     #[serde(default)]
@@ -95,6 +99,8 @@ fn builtin_presets() -> Vec<Preset> {
             sampler: "auto".to_string(),
             vram_profile: "speed".to_string(),
             negative_prompt: String::new(),
+            prompt_prefix: String::new(),
+            prompt_suffix: String::new(),
             upscale_factor: 1.0,
             hires_upscaler: None,
             hires_steps: 0,
@@ -113,6 +119,8 @@ fn builtin_presets() -> Vec<Preset> {
             sampler: "DPM++ 2M".to_string(),
             vram_profile: "auto".to_string(),
             negative_prompt: "blurry, watermark, low quality, deformed".to_string(),
+            prompt_prefix: String::new(),
+            prompt_suffix: String::new(),
             upscale_factor: 1.0,
             hires_upscaler: None,
             hires_steps: 0,
@@ -131,6 +139,8 @@ fn builtin_presets() -> Vec<Preset> {
             sampler: "FlowMatch Euler".to_string(),
             vram_profile: "auto".to_string(),
             negative_prompt: String::new(),
+            prompt_prefix: String::new(),
+            prompt_suffix: String::new(),
             upscale_factor: 1.0,
             hires_upscaler: None,
             hires_steps: 0,
@@ -149,6 +159,8 @@ fn builtin_presets() -> Vec<Preset> {
             sampler: "auto".to_string(),
             vram_profile: "big_image".to_string(),
             negative_prompt: "blurry, compression artifacts, watermark".to_string(),
+            prompt_prefix: String::new(),
+            prompt_suffix: String::new(),
             upscale_factor: 2.0,
             hires_upscaler: None,
             hires_steps: 10,
@@ -316,6 +328,8 @@ mod tests {
             sampler: "auto".to_string(),
             vram_profile: "auto".to_string(),
             negative_prompt: String::new(),
+            prompt_prefix: String::new(),
+            prompt_suffix: String::new(),
             upscale_factor: 1.0,
             hires_upscaler: None,
             hires_steps: 0,
@@ -337,6 +351,8 @@ mod tests {
             sampler: "FlowMatch Euler".to_string(),
             vram_profile: "auto".to_string(),
             negative_prompt: String::new(),
+            prompt_prefix: "editorial ink, sharp linework".to_string(),
+            prompt_suffix: "clean white paper".to_string(),
             upscale_factor: 1.0,
             hires_upscaler: None,
             hires_steps: 0,
@@ -348,6 +364,8 @@ mod tests {
         let st2 = PresetState::new(tmp.clone());
         let loaded = st2.get("anime_flux").await.unwrap();
         assert_eq!(loaded.height, 1280);
+        assert_eq!(loaded.prompt_prefix, "editorial ink, sharp linework");
+        assert_eq!(loaded.prompt_suffix, "clean white paper");
         assert!(!loaded.builtin);
 
         assert_eq!(st2.delete("anime_flux").await.unwrap(), "anime_flux");

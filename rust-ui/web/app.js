@@ -57,18 +57,25 @@ const state = {
   civitaiSource: "civitai.com",
   civitaiType: "All",
   civitaiPage: 1,
+  civitaiCursors: [null],
+  civitaiNextCursor: null,
+  civitaiNsfw: false,
   civitaiItems: [],
+  civitaiDownloads: [],
+  civitaiDetail: null,
   civitaiPollTimer: null,
   stylesFilter: "all",
   manualSteps: false,
   manualCfg: false,
   manualProfile: false,
+  manualSampler: false,
   workerOnline: false,
   workerEnabled: false,
   isPreviewDemo: false,
   demoSeeded: false,
   demoAbort: false,
   isGenerating: false,
+  livePreviewActive: false,
   editorActive: false,
   canvasMode: "inpaint",
   hasBgImage: false,
@@ -84,9 +91,11 @@ const state = {
   activeAnchorEl: null,
   settingsOpen: false,
   eventSource: null,
+  eventReconnectTimer: null,
   jobEventSource: null,
   jobs: [],
   presets: [],
+  activePresetName: null,
 };
 
 // ---------- Motion & Layer Helpers ----------
@@ -257,12 +266,33 @@ function syncStageView() {
 
 function syncContextStrip() {
   const wrap = $("composer-context");
+  const presetEl = $("active-preset-pill");
   const lorasEl = $("active-loras");
   const hiresEl = $("active-hires-pill");
   const editPill = $("active-edit-pill");
+  const hasPreset = Boolean(state.activePresetName);
   const hasLoras = state.activeLoras.length > 0;
   const hasHires = state.hiresScale > 1.01;
   const hasEdit = state.hasBgImage || state.hasMaskStrokes || state.mossBoxes.length > 0;
+
+  if (presetEl) {
+    if (hasPreset) {
+      presetEl.innerHTML = `<button type="button" class="lora-chip-btn"><span>Preset: ${esc(state.activePresetName)}</span></button><button type="button" class="chip-remove" aria-label="Clear preset">${svgIcon("x", true)}</button>`;
+      presetEl.querySelector(".lora-chip-btn").onclick = (e) => {
+        e.stopPropagation();
+        togglePopover("popover-presets", $("btn-open-presets"));
+      };
+      presetEl.querySelector(".chip-remove").onclick = () => clearActivePreset();
+      presetEl.classList.remove("hidden");
+    } else {
+      presetEl.classList.add("hidden");
+      presetEl.innerHTML = "";
+    }
+  }
+  if ($("preset-btn-label")) {
+    $("preset-btn-label").textContent = hasPreset ? state.activePresetName : "Presets";
+    $("btn-open-presets")?.classList.toggle("is-accent", hasPreset);
+  }
 
   lorasEl.classList.toggle("hidden", !hasLoras);
   if (hasHires) {
@@ -306,7 +336,7 @@ function syncContextStrip() {
     editPill.classList.add("hidden");
     editPill.innerHTML = "";
   }
-  wrap.classList.toggle("hidden", !hasLoras && !hasHires && !hasEdit);
+  wrap.classList.toggle("hidden", !hasPreset && !hasLoras && !hasHires && !hasEdit);
 }
 
 // ---------- Popovers & Modals ----------
@@ -430,6 +460,9 @@ function applyAutoIntent({ preserveManual = true } = {}) {
     $("steps-input").value = steps;
   }
   if (!preserveManual || !state.manualCfg) $("cfg-input").value = baseCfg;
+  if ((!preserveManual || !state.manualSampler) && $("sampler-select")) {
+    $("sampler-select").value = m?.recipe?.default_sampler || "auto";
+  }
   if (!preserveManual || !state.manualProfile) {
     $("vram-profile").value = state.sizeTier >= 2048 ? "big_image" : state.quality === "fast" ? "speed" : "auto";
   }
@@ -597,6 +630,7 @@ $$("#steps-presets .choice-btn").forEach((btn) =>
   })
 );
 on("cfg-input", "input", () => (state.manualCfg = true));
+on("sampler-select", "change", () => (state.manualSampler = true));
 on("vram-profile", "change", () => {
   state.manualProfile = true;
   refreshPlan();
@@ -606,7 +640,8 @@ on("btn-random-seed", "click", () => {
   toast("Seed set to random");
 });
 on("btn-reset-auto", "click", () => {
-  state.manualSteps = state.manualCfg = state.manualProfile = false;
+  state.manualSteps = state.manualCfg = state.manualProfile = state.manualSampler = false;
+  clearActivePreset({ silent: true });
   state.hiresScale = 1;
   state.hiresDenoise = 0.42;
   $("hires-steps-input").value = "0";
@@ -647,7 +682,38 @@ async function refreshPlan() {
 }
 
 // ---------- Telemetry & SSE ----------
+function showLivePreview(b64, step = null, totalSteps = null) {
+  if (!b64) return;
+  state.livePreviewActive = true;
+  const img = $("output-img");
+  img.src = `data:image/jpeg;base64,${b64}`;
+  img.classList.add("is-preview");
+  $("stage-actions").classList.add("hidden");
+  $("stage-filmstrip").classList.add("hidden");
+  const badge = $("live-preview-badge");
+  if (badge) {
+    badge.textContent = step
+      ? totalSteps
+        ? `Live preview · Step ${step}/${totalSteps}`
+        : `Live preview · Step ${step}`
+      : "Live preview";
+    badge.classList.remove("hidden");
+  }
+  state.editorActive = false;
+  syncStageView();
+}
+
+function clearLivePreview() {
+  state.livePreviewActive = false;
+  $("output-img")?.classList.remove("is-preview");
+  $("live-preview-badge")?.classList.add("hidden");
+}
+
 function connectEvents() {
+  if (state.eventReconnectTimer) {
+    clearTimeout(state.eventReconnectTimer);
+    state.eventReconnectTimer = null;
+  }
   if (state.eventSource) return;
   try {
     const ev = new EventSource(withTokenQuery("/api/v1/events"));
@@ -658,11 +724,19 @@ function connectEvents() {
         if (msg.type === "progress") {
           const pct = Math.round((msg.progress || 0) * 100);
           $("gen-bar").style.width = `${pct}%`;
-          $("gen-status").textContent = msg.done ? "" : `Creating… ${pct}%`;
+          if (msg.done) {
+            $("gen-status").textContent = "";
+            clearLivePreview();
+          } else {
+            $("gen-status").textContent =
+              msg.step && msg.total_steps ? `Step ${msg.step}/${msg.total_steps} · ${pct}%` : `Creating… ${pct}%`;
+            const badge = $("live-preview-badge");
+            if (state.livePreviewActive && badge && msg.step && msg.total_steps) {
+              badge.textContent = `Live preview · Step ${msg.step}/${msg.total_steps}`;
+            }
+          }
         } else if (msg.type === "preview" && msg.image_b64) {
-          $("output-img").src = `data:image/jpeg;base64,${msg.image_b64}`;
-          state.editorActive = false;
-          syncStageView();
+          showLivePreview(msg.image_b64, msg.step, msg.total_steps);
         } else if (msg.type === "status") {
           $("gen-status").textContent = msg.stage || "Working…";
         } else if (msg.type === "download") {
@@ -674,11 +748,23 @@ function connectEvents() {
         }
       } catch {}
     };
-    ev.onerror = () => disconnectEvents();
+    ev.onerror = () => {
+      disconnectEvents();
+      if (state.workerOnline && !state.eventReconnectTimer) {
+        state.eventReconnectTimer = setTimeout(() => {
+          state.eventReconnectTimer = null;
+          connectEvents();
+        }, 1500);
+      }
+    };
   } catch {}
 }
 
 function disconnectEvents() {
+  if (state.eventReconnectTimer) {
+    clearTimeout(state.eventReconnectTimer);
+    state.eventReconnectTimer = null;
+  }
   if (!state.eventSource) return;
   state.eventSource.close();
   state.eventSource = null;
@@ -879,6 +965,7 @@ on("btn-setup-model", "click", async () => {
 on("model-select", "change", () => {
   state.manualSteps = false;
   state.manualCfg = false;
+  state.manualSampler = false;
   renderSetupModelButton();
   applyAutoIntent({ preserveManual: false });
 });
@@ -909,7 +996,7 @@ function renderStylesGrid({ animate = false } = {}) {
   const items = state.loras.filter((l) => {
     const active = state.activeLoras.some((a) => a.name === l.name);
     if (filt === "active" && !active) return false;
-    if ((filt === "sdxl" || filt === "flux") && !(l.base_model || "").toLowerCase().includes(filt)) return false;
+    if (["anima", "sdxl", "flux"].includes(filt) && !(l.base_model || "").toLowerCase().includes(filt)) return false;
     if (!q) return true;
     return `${l.name} ${l.base_model || ""} ${(l.trigger_words || []).join(" ")}`.toLowerCase().includes(q);
   });
@@ -1377,17 +1464,23 @@ async function runGenerate() {
   }
   if (!state.workerOnline) return runSimulatedGenerate(prompt);
 
+  connectEvents();
   closePopovers();
   pushPromptHistory(prompt);
   setGeneratingUI(true);
   $("gen-bar").style.width = "4%";
   $("gen-status").textContent = "Starting…";
 
+  const finalPrompt = [$("prompt-prefix-input")?.value, prompt, $("prompt-suffix-input")?.value]
+    .map((s) => String(s || "").trim())
+    .filter(Boolean)
+    .join(", ");
+
   try {
     const res = await apiJson("/api/v1/generate", {
       method: "POST",
       body: JSON.stringify({
-        prompt,
+        prompt: finalPrompt,
         negative_prompt: $("neg-prompt-input").value,
         model: $("model-select").value || null,
         loras: state.activeLoras.map((l) => ({ name: l.name, weight: l.weight })),
@@ -1410,6 +1503,7 @@ async function runGenerate() {
       }),
     });
     if (res.images?.length) {
+      clearLivePreview();
       const metaW = res.metadata?.width;
       const metaH = res.metadata?.height;
       const seeds = Array.isArray(res.seeds) ? res.seeds : [res.seed];
@@ -1436,6 +1530,7 @@ async function runGenerate() {
     $("gen-status").textContent = "";
     toast(err.message, true);
   } finally {
+    clearLivePreview();
     setGeneratingUI(false);
   }
 }
@@ -2008,22 +2103,411 @@ on("lb-canvas", "click", () => {
   openStageEditor("inpaint", src);
 });
 
-// ---------- Library Modal ----------
+// ---------- Model Guide & Library Modal ----------
+const MODEL_GUIDE_CATALOG = [
+  {
+    id: "anima_turbo",
+    match: ["anima-turbo", "anima_turbo", "anima turbo"],
+    label: "Anima-Turbo 2B",
+    sampler: "FlowMatch Euler",
+    steps: 10,
+    stepsRange: "8–12",
+    cfg: 1.0,
+    cfgRange: "1.0–1.5",
+    width: 1024,
+    height: 1024,
+    clipSkip: 1,
+    turbo: true,
+    tip: "Fast 2B Cosmos-DiT + Qwen3-0.6B anime model. Keep steps 8–12 and CFG around 1.0–1.5.",
+  },
+  {
+    id: "anima",
+    match: ["anima"],
+    label: "Anima 2B",
+    sampler: "FlowMatch Euler",
+    steps: 30,
+    stepsRange: "25–35",
+    cfg: 4.5,
+    cfgRange: "4.0–5.0",
+    width: 1024,
+    height: 1024,
+    clipSkip: 1,
+    tip: "Compact 2B Cosmos-DiT + Qwen3-0.6B anime/illustration model. Works well with Danbooru tags or prose.",
+  },
+  {
+    id: "sdxl",
+    match: ["sdxl 1.0", "sdxl", "sdxl_base"],
+    label: "SDXL 1.0",
+    sampler: "DPM++ 2M",
+    steps: 25,
+    stepsRange: "20–30",
+    cfg: 6.5,
+    cfgRange: "5.0–7.5",
+    width: 1024,
+    height: 1024,
+    clipSkip: 1,
+    tip: "Native 1024×1024. DPM++ 2M gives clean detail; Euler a gives softer painterly motion.",
+  },
+  {
+    id: "sdxl_lightning",
+    match: ["sdxl lightning", "lightning", "hyper"],
+    label: "SDXL Lightning / Hyper",
+    sampler: "Euler a",
+    steps: 6,
+    stepsRange: "4–8",
+    cfg: 1.5,
+    cfgRange: "1.0–2.0",
+    width: 1024,
+    height: 1024,
+    clipSkip: 1,
+    turbo: true,
+    tip: "Distilled fast SDXL. Keep steps 4–8 and low CFG (1.0–2.0) to avoid over-saturation.",
+  },
+  {
+    id: "sdxl_turbo",
+    match: ["sdxl turbo", "turbo"],
+    label: "SDXL Turbo",
+    sampler: "Euler a",
+    steps: 4,
+    stepsRange: "4–6",
+    cfg: 1.5,
+    cfgRange: "1.0–2.0",
+    width: 512,
+    height: 512,
+    clipSkip: 1,
+    turbo: true,
+    tip: "4-step distilled Turbo checkpoint. Use low CFG (1.0–2.0).",
+  },
+  {
+    id: "pony",
+    match: ["pony"],
+    label: "Pony Diffusion V6 XL",
+    sampler: "Euler a",
+    steps: 25,
+    stepsRange: "20–30",
+    cfg: 6.5,
+    cfgRange: "5.5–7.5",
+    width: 1024,
+    height: 1024,
+    clipSkip: 2,
+    tip: "Use score_9, score_8_up, score_7_up quality tags and Clip Skip 2 with Euler a.",
+  },
+  {
+    id: "illustrious",
+    match: ["illustrious", "noobai"],
+    label: "Illustrious / NoobAI XL",
+    sampler: "Euler a",
+    steps: 24,
+    stepsRange: "20–28",
+    cfg: 5.5,
+    cfgRange: "4.5–7.0",
+    width: 1024,
+    height: 1024,
+    clipSkip: 2,
+    tip: "Danbooru tag prompts work best; Euler a at 20–28 steps with Clip Skip 2.",
+  },
+  {
+    id: "flux_dev",
+    match: ["flux.1 d", "flux_dev", "flux"],
+    label: "FLUX.1-dev",
+    sampler: "FlowMatch Euler",
+    steps: 24,
+    stepsRange: "20–28",
+    cfg: 3.5,
+    cfgRange: "3.0–4.0",
+    width: 1024,
+    height: 1024,
+    clipSkip: 1,
+    tip: "FlowMatch Euler with natural-language prompts. Negative prompts are usually unnecessary.",
+  },
+  {
+    id: "flux_schnell",
+    match: ["flux.1 s", "flux_schnell", "schnell"],
+    label: "FLUX.1-schnell",
+    sampler: "FlowMatch Euler",
+    steps: 4,
+    stepsRange: "4–6",
+    cfg: 1.0,
+    cfgRange: "1.0–1.5",
+    width: 1024,
+    height: 1024,
+    clipSkip: 1,
+    turbo: true,
+    tip: "4-step distilled Flow Matching model. Keep CFG at 1.0.",
+  },
+  {
+    id: "sd35",
+    match: ["sd 3.5", "sd35", "sd3"],
+    label: "SD 3.5",
+    sampler: "FlowMatch Euler",
+    steps: 28,
+    stepsRange: "24–32",
+    cfg: 4.5,
+    cfgRange: "4.0–5.5",
+    width: 1024,
+    height: 1024,
+    clipSkip: 1,
+    tip: "FlowMatch Euler at 1024×1024 with descriptive prose prompts.",
+  },
+  {
+    id: "chroma",
+    match: ["chroma"],
+    label: "Chroma",
+    sampler: "FlowMatch Euler",
+    steps: 24,
+    stepsRange: "20–28",
+    cfg: 4.0,
+    cfgRange: "3.5–4.5",
+    width: 1024,
+    height: 1024,
+    clipSkip: 1,
+    tip: "Distilled Flux family; FlowMatch Euler 20–28 steps.",
+  },
+  {
+    id: "z_image_turbo",
+    match: ["z_image_turbo", "z-image-turbo"],
+    label: "Z-Image-Turbo",
+    sampler: "FlowMatch Euler",
+    steps: 8,
+    stepsRange: "6–10",
+    cfg: 1.0,
+    cfgRange: "1.0–1.5",
+    width: 1024,
+    height: 1024,
+    clipSkip: 1,
+    turbo: true,
+    tip: "Distilled Z-Image (Qwen3-4B encoder). 8 steps, CFG 1.0.",
+  },
+  {
+    id: "z_image",
+    match: ["z_image", "z-image"],
+    label: "Z-Image",
+    sampler: "FlowMatch Euler",
+    steps: 20,
+    stepsRange: "18–24",
+    cfg: 4.0,
+    cfgRange: "3.5–4.5",
+    width: 1024,
+    height: 1024,
+    clipSkip: 1,
+    tip: "FlowMatch Euler with Qwen3-4B text encoder at 1024×1024.",
+  },
+  {
+    id: "moss_image",
+    match: ["moss_image", "moss"],
+    label: "MOSS-Image-5B",
+    sampler: "FlowMatch Euler",
+    steps: 28,
+    stepsRange: "24–32",
+    cfg: 4.5,
+    cfgRange: "4.0–5.0",
+    width: 1024,
+    height: 1024,
+    clipSkip: 1,
+    tip: "5B DiT (Qwen3.5-9B Q4 + FLUX.2 VAE). Keep Auto/Low-VRAM stage isolation on 12GB Arc.",
+  },
+  {
+    id: "sd15_turbo",
+    match: ["sd 1.5 hyper", "sd 1.5 lcm"],
+    label: "SD 1.5 Hyper / LCM",
+    sampler: "Euler a",
+    steps: 8,
+    stepsRange: "6–10",
+    cfg: 2.0,
+    cfgRange: "1.5–2.5",
+    width: 512,
+    height: 512,
+    clipSkip: 1,
+    turbo: true,
+    tip: "Fast distilled SD 1.5 at 512×512; use low CFG (1.5–2.5) and Hires 1.5×–2× for sharp faces.",
+  },
+  {
+    id: "sd15",
+    match: ["sd 1.5", "sd15"],
+    label: "SD 1.5",
+    sampler: "Euler a",
+    steps: 20,
+    stepsRange: "20–30",
+    cfg: 7.0,
+    cfgRange: "6.5–8.0",
+    width: 512,
+    height: 512,
+    clipSkip: 1,
+    tip: "Classic 512×512 (or 512×768 portrait). Euler a or DPM++ 2M; add Hires 1.5×–2× for detail.",
+  },
+];
+
+function stripHtmlText(html) {
+  if (!html) return "";
+  const doc = new DOMParser().parseFromString(String(html), "text/html");
+  return (doc.body.textContent || "").replace(/\s+/g, " ").trim();
+}
+
+function mapSamplerName(raw) {
+  const s = String(raw || "").toLowerCase();
+  if (!s) return null;
+  if (s.includes("flow")) return "FlowMatch Euler";
+  if (s.includes("dpm")) return "DPM++ 2M";
+  if (s.includes("euler a")) return "Euler a";
+  if (s.includes("euler")) return "Euler";
+  return null;
+}
+
+function parseCreatorHints(text) {
+  const clean = stripHtmlText(text);
+  if (!clean) return {};
+  const hints = {};
+  const sampMatch = clean.match(/\b(?:sampler|sampling)\s*[:=-]?\s*(dpm\+\+[^,.;\n]{0,24}|euler\s*a|euler|flowmatch\s*euler)/i);
+  if (sampMatch) hints.sampler = mapSamplerName(sampMatch[1]);
+  const stepsMatch = clean.match(/\bsteps?\s*[:=-]?\s*(\d{1,2})(?:\s*[-–~to]+\s*(\d{1,2}))?/i);
+  if (stepsMatch) {
+    const a = parseInt(stepsMatch[1], 10);
+    const b = stepsMatch[2] ? parseInt(stepsMatch[2], 10) : a;
+    if (a >= 1 && a <= 80) {
+      hints.steps = Math.round((a + b) / 2);
+      hints.stepsRange = b !== a ? `${a}–${b}` : `${a}`;
+    }
+  }
+  const cfgMatch = clean.match(/\bcfg(?:\s*scale)?\s*[:=-]?\s*(\d+(?:\.\d+)?)(?:\s*[-–~to]+\s*(\d+(?:\.\d+)?))?/i);
+  if (cfgMatch) {
+    const a = parseFloat(cfgMatch[1]);
+    const b = cfgMatch[2] ? parseFloat(cfgMatch[2]) : a;
+    if (a >= 0.5 && a <= 20) {
+      hints.cfg = Math.round(((a + b) / 2) * 10) / 10;
+      hints.cfgRange = b !== a ? `${a}–${b}` : `${a}`;
+    }
+  }
+  const clipMatch = clean.match(/\bclip\s*skip\s*[:=-]?\s*(\d)/i);
+  if (clipMatch) hints.clipSkip = parseInt(clipMatch[1], 10);
+  const weightMatch = clean.match(/\b(?:weight|strength)\s*[:=-]?\s*(0?\.\d+|1(?:\.0+)?)(?:\s*[-–~to]+\s*(0?\.\d+|1(?:\.\d+)?))?/i);
+  if (weightMatch) hints.loraWeight = weightMatch[2] ? `${weightMatch[1]}–${weightMatch[2]}` : weightMatch[1];
+  return hints;
+}
+
+function resolveCatalogGuide(baseName, titleHint = "") {
+  const hay = `${baseName || ""} ${titleHint || ""}`.toLowerCase();
+  for (const g of MODEL_GUIDE_CATALOG) {
+    if (g.match.some((tok) => hay.includes(tok))) return g;
+  }
+  return MODEL_GUIDE_CATALOG[0];
+}
+
+function buildModelGuide({ name = "", baseModel = "", type = "Checkpoint", description = "", verDescription = "", trainedWords = [], recipe = null } = {}) {
+  const cat = resolveCatalogGuide(baseModel, name);
+  const hints = parseCreatorHints(`${verDescription || ""} ${description || ""}`);
+  const sampler = hints.sampler || recipe?.default_sampler || cat.sampler;
+  const steps = hints.steps || Number(recipe?.default_steps) || cat.steps;
+  const stepsRange = hints.stepsRange || recipe?.steps_range || cat.stepsRange;
+  const cfg = hints.cfg ?? (recipe?.default_cfg !== undefined ? Number(recipe.default_cfg) : cat.cfg);
+  const cfgRange = hints.cfgRange || recipe?.cfg_range || cat.cfgRange;
+  const width = Number(recipe?.default_width) || cat.width;
+  const height = Number(recipe?.default_height) || cat.height;
+  const clipSkip = hints.clipSkip || Number(recipe?.clip_skip) || cat.clipSkip;
+  const triggers = (trainedWords || []).map((w) => String(w || "").trim()).filter(Boolean);
+  const isLora = String(type || "").toLowerCase().includes("lora") || String(type || "").toLowerCase().includes("locon") || String(type || "").toLowerCase().includes("dora");
+  return {
+    label: cat.label,
+    sampler,
+    steps,
+    stepsRange,
+    cfg,
+    cfgRange,
+    width,
+    height,
+    clipSkip,
+    loraWeight: isLora ? hints.loraWeight || "0.7–1.0" : null,
+    turbo: Boolean(cat.turbo || steps <= 10),
+    tip: recipe?.guide_tip || cat.tip,
+    triggers,
+    fromCreator: Boolean(hints.sampler || hints.steps || hints.cfg || hints.clipSkip || hints.loraWeight),
+  };
+}
+
+function applyModelGuideToStudio(guide, { insertTriggers = false, switchToStudio = false } = {}) {
+  if (!guide) return;
+  if ($("sampler-select")) $("sampler-select").value = guide.sampler;
+  $("steps-input").value = guide.steps;
+  state.manualSteps = true;
+  $("cfg-input").value = guide.cfg;
+  state.manualCfg = true;
+
+  if (guide.width && guide.height) {
+    $("width-input").value = guide.width;
+    $("height-input").value = guide.height;
+    state.sizeTier = Math.max(guide.width, guide.height) <= 640 ? 512 : 1024;
+    $$("#res-presets .choice-btn").forEach((b) =>
+      b.classList.toggle("active", parseInt(b.dataset.tier, 10) === state.sizeTier)
+    );
+  }
+  syncStepsUI();
+  updateShapeLabel();
+  refreshPlan();
+
+  if (insertTriggers && guide.triggers?.length) {
+    const input = $("prompt-input");
+    const added = [];
+    for (const kw of guide.triggers.slice(0, 6)) {
+      if (!input.value.toLowerCase().includes(kw.toLowerCase())) {
+        input.value = input.value.trim() ? `${input.value.trim()}, ${kw}` : kw;
+        added.push(kw);
+      }
+    }
+    if (added.length) autoGrowPrompt();
+  }
+
+  if (switchToStudio) {
+    closeModal("civitai-detail-modal");
+    closeModal("library-modal");
+    switchView("studio");
+  }
+  toast(`Applied ${guide.label} guide: ${guide.sampler} · ${guide.steps} steps · CFG ${guide.cfg}`);
+}
+
+function renderModelGuidePane() {
+  const wrap = $("model-guide-list");
+  if (!wrap) return;
+  wrap.innerHTML = "";
+  for (const g of MODEL_GUIDE_CATALOG) {
+    const card = document.createElement("div");
+    card.className = "guide-card";
+    card.innerHTML = `
+      <div class="guide-card-head">
+        <span class="guide-card-title">${esc(g.label)}</span>
+        <span class="style-badge">${esc(g.sampler)}</span>
+      </div>
+      <div class="inv-sub tabular-text">${esc(g.stepsRange)} steps · CFG ${esc(g.cfgRange)} · ${g.width}×${g.height} · Clip Skip ${g.clipSkip}</div>
+      <p class="civ-guide-tip">${esc(g.tip)}</p>
+      <button type="button" class="btn btn-secondary btn-sm">Apply to Studio</button>`;
+    card.querySelector("button").onclick = () => applyModelGuideToStudio(buildModelGuide({ baseModel: g.match[0] }), { switchToStudio: true });
+    wrap.appendChild(card);
+  }
+}
+
 function renderInventory() {
   const mInv = $("models-inventory");
   mInv.innerHTML = state.models.length
     ? ""
     : `<p class="muted-copy">No models scanned yet. Place .safetensors or .gguf files in models/.</p>`;
   for (const m of state.models) {
+    const g = buildModelGuide({ name: m.name, baseModel: m.arch, recipe: m.recipe });
     const row = document.createElement("div");
     row.className = "inv-row";
     row.innerHTML = `<div class="inv-meta"><span class="inv-name">${esc(m.name)}</span><span class="inv-sub">${esc(
       m.arch
-    )} · ${esc(m.size_mb)} MB</span></div><button type="button" class="btn btn-secondary btn-sm">Use</button>`;
-    row.querySelector("button").onclick = () => {
+    )} · ${esc(m.size_mb)} MB · ${esc(g.sampler)} · ${g.steps} steps · CFG ${g.cfg}</span></div>
+      <div class="modal-head-actions">
+        <button type="button" class="btn btn-ghost btn-sm inv-guide-btn">Guide</button>
+        <button type="button" class="btn btn-secondary btn-sm inv-use-btn">Use</button>
+      </div>`;
+    row.querySelector(".inv-guide-btn").onclick = () => {
       $("model-select").value = m.name;
       renderSetupModelButton();
-      applyAutoIntent({ preserveManual: true });
+      applyModelGuideToStudio(g, { switchToStudio: true });
+    };
+    row.querySelector(".inv-use-btn").onclick = () => {
+      $("model-select").value = m.name;
+      renderSetupModelButton();
+      applyAutoIntent({ preserveManual: false });
       closeModal("library-modal");
       toast(`Selected ${m.name}`);
     };
@@ -2034,20 +2518,26 @@ function renderInventory() {
   lInv.innerHTML = state.loras.length ? "" : `<p class="muted-copy">No styles found in models/Lora/.</p>`;
   for (const l of state.loras) {
     const active = state.activeLoras.some((a) => a.name === l.name);
-    const trig = (l.trigger_words || []).slice(0, 3).join(", ");
+    const triggers = l.trigger_words || [];
     const row = document.createElement("div");
     row.className = "inv-row";
     row.innerHTML = `<div class="inv-meta"><span class="inv-name">${esc(l.name)}</span><span class="inv-sub">${esc(
       l.base_model
-    )} · ${esc(l.size_mb)} MB${trig ? " · " + esc(trig) : ""}</span></div><button type="button" class="btn btn-secondary btn-sm">${
-      active ? "Remove" : "Add"
-    }</button>`;
-    row.querySelector("button").onclick = () => {
+    )} · ${esc(l.size_mb)} MB${triggers.length ? " · " + esc(triggers.slice(0, 3).join(", ")) : ""}</span></div>
+      <div class="modal-head-actions">
+        ${triggers.length ? `<button type="button" class="btn btn-ghost btn-sm inv-kw-btn" title="Insert trigger words into prompt">+ Keywords</button>` : ""}
+        <button type="button" class="btn btn-secondary btn-sm inv-lora-btn">${active ? "Remove" : "Add"}</button>
+      </div>`;
+    const kwBtn = row.querySelector(".inv-kw-btn");
+    if (kwBtn) kwBtn.onclick = () => triggers.slice(0, 4).forEach((w) => insertTriggerWord(w));
+    row.querySelector(".inv-lora-btn").onclick = () => {
       toggleLora(l);
       renderInventory();
     };
     lInv.appendChild(row);
   }
+
+  renderModelGuidePane();
 
   const depsWrap = $("shared-deps-list");
   const entries = Object.entries(state.recipes.shared_dependencies || {});
@@ -2083,7 +2573,7 @@ $$("#library-tabs .seg-btn").forEach((btn) =>
       b.setAttribute("aria-selected", String(b === btn));
     });
     syncSegThumb($("library-tabs"));
-    ["models", "loras", "downloads"].forEach((p) => $(`lib-pane-${p}`).classList.toggle("hidden", p !== target));
+    ["models", "loras", "guide", "downloads"].forEach((p) => $(`lib-pane-${p}`).classList.toggle("hidden", p !== target));
   })
 );
 
@@ -2094,7 +2584,7 @@ on("btn-rescan-all", "click", async () => {
   toast("Rescanned library");
 });
 
-["library-modal", "lightbox"].forEach((id) =>
+["library-modal", "lightbox", "civitai-detail-modal"].forEach((id) =>
   on(id, "click", (e) => {
     if (e.target === $(id)) closeModal(id);
   })
@@ -2151,7 +2641,9 @@ async function pollCivitaiDownloads() {
   try {
     const data = await apiJson("/api/v1/civitai/downloads");
     const list = data.downloads || [];
+    state.civitaiDownloads = list;
     const active = renderCivitaiDownloads(list);
+    syncCivitaiDownloadButtons(list);
     if (active) {
       if (!state.civitaiPollTimer) {
         state.civitaiPollTimer = setInterval(pollCivitaiDownloads, 1000);
@@ -2159,13 +2651,34 @@ async function pollCivitaiDownloads() {
     } else if (state.civitaiPollTimer) {
       clearInterval(state.civitaiPollTimer);
       state.civitaiPollTimer = null;
-      if (list.some((d) => d.status === "done")) loadModelsAndLoras();
+      if (list.some((d) => d.status === "done")) {
+        await loadModelsAndLoras();
+        renderCivitaiGrid();
+        if (state.civitaiDetail) renderCivitaiDetailModal();
+      }
     }
   } catch {}
 }
 
+function parseCivitaiSearchTarget(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return null;
+  if (/^\d+$/.test(s)) return { id: parseInt(s, 10), source: state.civitaiSource };
+  const m = s.match(/civitai\.(com|red)\/models\/(\d+)/i);
+  if (m) return { id: parseInt(m[2], 10), source: `civitai.${m[1].toLowerCase()}` };
+  return null;
+}
+
 async function loadCivitaiModels({ resetPage = false } = {}) {
-  if (resetPage) state.civitaiPage = 1;
+  const direct = parseCivitaiSearchTarget($("civitai-search").value);
+  if (direct && resetPage) {
+    return openCivitaiModelById(direct.id, direct.source);
+  }
+  if (resetPage) {
+    state.civitaiPage = 1;
+    state.civitaiCursors = [null];
+    state.civitaiNextCursor = null;
+  }
   const grid = $("civitai-grid");
   const openUrl = `https://${state.civitaiSource}/models`;
   $("btn-civitai-open").href = openUrl;
@@ -2174,15 +2687,17 @@ async function loadCivitaiModels({ resetPage = false } = {}) {
   const params = new URLSearchParams({
     source: state.civitaiSource,
     sort: $("civitai-sort").value || "Most Downloaded",
-    page: String(state.civitaiPage),
     limit: "20",
   });
+  const cursor = state.civitaiCursors[state.civitaiPage - 1];
+  if (cursor) params.set("cursor", cursor);
   const q = $("civitai-search").value.trim();
   if (q) params.set("query", q);
   if (state.civitaiType && state.civitaiType !== "All") params.set("types", state.civitaiType);
   const baseModel = $("civitai-base-model")?.value || "";
   if (baseModel) params.set("base_models", baseModel);
-  if (state.civitaiSource === "civitai.red") params.set("nsfw", "true");
+  if (state.civitaiSource === "civitai.red" || state.civitaiNsfw) params.set("nsfw", "true");
+  else params.set("nsfw", "false");
 
   const headers = {};
   const key = getCivitaiKey();
@@ -2196,6 +2711,8 @@ async function loadCivitaiModels({ resetPage = false } = {}) {
     if (!res.ok) throw { message: data.error || `HTTP ${res.status}`, open_url: data.open_url || openUrl };
 
     state.civitaiItems = data.items || [];
+    const rawNext = data.next_cursor ?? data.metadata?.nextCursor ?? null;
+    state.civitaiNextCursor = rawNext !== null && rawNext !== undefined && String(rawNext).trim() !== "" ? String(rawNext) : null;
     if (data.open_url) $("btn-civitai-open").href = data.open_url;
     renderCivitaiGrid();
   } catch (err) {
@@ -2213,11 +2730,339 @@ async function loadCivitaiModels({ resetPage = false } = {}) {
   }
 }
 
+const CIVITAI_MODEL_EXTS = [".safetensors", ".gguf", ".ckpt", ".pth", ".pt", ".bin"];
+
+function pickCivitaiFile(files = []) {
+  const isSupported = (f) => {
+    const name = String(f?.name || "").toLowerCase();
+    return CIVITAI_MODEL_EXTS.some((ext) => name.endsWith(ext));
+  };
+  return (
+    files.find((f) => f?.primary && isSupported(f)) ||
+    files.find((f) => isSupported(f)) ||
+    files.find((f) => f?.primary) ||
+    files[0]
+  );
+}
+
+function civitaiImageUrl(rawUrl, width = 600) {
+  if (!rawUrl) return "";
+  const url = String(rawUrl);
+  if (!url.includes("image.civitai.com/")) return url;
+  if (/\.(mp4|webm)(\?|$)/i.test(url)) {
+    return url
+      .replace(/\/(original=true|width=\d+[^/]*)\//i, `/anim=false,transcode=true,width=${width}/`);
+  }
+  if (/\/(original=true|width=\d+[^/]*)\//i.test(url)) {
+    return url.replace(/\/(original=true|width=\d+[^/]*)\//i, `/width=${width},optimized=true/`);
+  }
+  return url;
+}
+
+function getCivitaiImages(ver) {
+  const raw = Array.isArray(ver?.images) ? ver.images : [];
+  const stills = raw.filter((im) => im?.url && im.type !== "video" && !/\.(mp4|webm)(\?|$)/i.test(im.url));
+  const list = (stills.length ? stills : raw.filter((im) => im?.url)).slice(0, 8);
+  return list.map((im) => ({
+    cardUrl: civitaiImageUrl(im.url, 600),
+    thumbUrl: civitaiImageUrl(im.url, 180),
+    fullUrl: civitaiImageUrl(im.url, 1200),
+    width: im.width || null,
+    height: im.height || null,
+  }));
+}
+
+function formatCompactCount(n) {
+  const v = Number(n || 0);
+  if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(1)}M`;
+  if (v >= 1_000) return `${(v / 1_000).toFixed(1)}k`;
+  return String(v);
+}
+
+function formatFileBadges(f) {
+  if (!f) return "";
+  const meta = f.metadata || {};
+  const parts = [];
+  if (meta.fp) parts.push(String(meta.fp).toUpperCase());
+  else if (/\bfp8\b/i.test(f.name || "")) parts.push("FP8");
+  else if (/\bq[34568]_k/i.test(f.name || "")) parts.push("GGUF");
+  if (meta.size) parts.push(String(meta.size));
+  if (f.sizeKB) parts.push(`${(f.sizeKB / 1024).toFixed(0)} MB`);
+  return parts.join(" · ");
+}
+
+function findInstalledItem(filename) {
+  if (!filename) return null;
+  const base = String(filename).toLowerCase();
+  const stem = base.replace(/\.(safetensors|ckpt|pt|pth|gguf|bin)$/i, "");
+  const m = state.models.find((x) => {
+    const xn = String(x.name || "").toLowerCase();
+    return xn === base || xn.endsWith(`/${base}`) || xn.endsWith(`\\${base}`);
+  });
+  if (m) return { kind: "model", item: m };
+  const l = state.loras.find((x) => {
+    const ln = String(x.filename || x.name || "").toLowerCase();
+    return ln === base || String(x.name || "").toLowerCase() === stem;
+  });
+  if (l) return { kind: "lora", item: l };
+  return null;
+}
+
+async function copyTextToClipboard(text, label = "Copied") {
+  if (!text) return;
+  try {
+    await navigator.clipboard.writeText(text);
+    toast(label);
+  } catch {
+    toast("Could not copy to clipboard", true);
+  }
+}
+
+async function startCivitaiDownload(model, ver, file) {
+  if (!ver || !file) return toast("No downloadable file on this version", true);
+  const dlHeaders = {};
+  const civKey = getCivitaiKey();
+  if (civKey) dlHeaders["X-Civitai-Api-Key"] = civKey;
+  await apiJson("/api/v1/civitai/download", {
+    method: "POST",
+    headers: dlHeaders,
+    body: JSON.stringify({
+      source: state.civitaiSource,
+      version_id: ver.id,
+      filename: file.name,
+      model_type: model.type || "Checkpoint",
+      download_url: file.downloadUrl || null,
+      api_key: civKey || null,
+    }),
+  });
+  toast(`Downloading ${file.name}…`);
+  pollCivitaiDownloads();
+}
+
+function useInstalledInStudio(installed, guide) {
+  if (!installed) return;
+  if (installed.kind === "model") {
+    $("model-select").value = installed.item.name;
+    renderSetupModelButton();
+    if (guide) applyModelGuideToStudio(guide, { switchToStudio: true });
+    else {
+      applyAutoIntent({ preserveManual: false });
+      closeModal("civitai-detail-modal");
+      switchView("studio");
+    }
+    toast(`Selected ${installed.item.name}`);
+  } else if (installed.kind === "lora") {
+    if (!state.activeLoras.some((a) => a.name === installed.item.name)) {
+      toggleLora(installed.item);
+    }
+    closeModal("civitai-detail-modal");
+    switchView("studio");
+    toast(`Added LoRA ${installed.item.name}`);
+  }
+}
+
+function syncCivitaiDownloadButtons(downloads = state.civitaiDownloads) {
+  const byKey = new Map();
+  for (const d of downloads) {
+    byKey.set(`${d.version_id}:${d.filename}`, d);
+  }
+  document.querySelectorAll("[data-civ-dl-key]").forEach((btn) => {
+    const key = btn.dataset.civDlKey;
+    const job = byKey.get(key);
+    if (!job) return;
+    const labelEl = btn.querySelector("span") || btn;
+    if (job.status === "downloading") {
+      const pct = Math.round((job.progress || 0) * 100);
+      btn.classList.add("is-downloading");
+      btn.disabled = true;
+      labelEl.textContent = `${pct}%`;
+    } else if (job.status === "done") {
+      btn.classList.remove("is-downloading");
+      btn.classList.add("is-installed");
+      btn.disabled = false;
+      labelEl.textContent = "Use in Studio";
+    } else if (job.status === "error" || job.status === "cancelled") {
+      btn.classList.remove("is-downloading");
+      btn.disabled = false;
+      labelEl.textContent = "Retry";
+    }
+  });
+}
+
+async function openCivitaiModelById(modelId, source = state.civitaiSource) {
+  const headers = {};
+  const key = getCivitaiKey();
+  if (key) headers["X-Civitai-Api-Key"] = key;
+  const tok = getGatewayToken().trim();
+  if (tok) headers["Authorization"] = `Bearer ${tok}`;
+  try {
+    const res = await fetch(`/api/v1/civitai/models/${modelId}?source=${encodeURIComponent(source)}&compact=false`, { headers });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    if (data.model) openCivitaiDetail(data.model, 0, source);
+  } catch (err) {
+    toast(err.message || "Could not load Civitai model", true);
+  }
+}
+
+function openCivitaiDetail(model, verIdx = 0, source = state.civitaiSource) {
+  state.civitaiDetail = { model, verIdx, imgIdx: 0, source };
+  renderCivitaiDetailModal();
+  openModal("civitai-detail-modal", $("civ-detail-close"));
+}
+
+function renderCivitaiDetailStage() {
+  const ctx = state.civitaiDetail;
+  if (!ctx) return;
+  const versions = ctx.model.modelVersions || [];
+  const ver = versions[ctx.verIdx] || versions[0];
+  const images = getCivitaiImages(ver);
+  if (ctx.imgIdx >= images.length) ctx.imgIdx = 0;
+  const cur = images[ctx.imgIdx];
+
+  const imgEl = $("civ-detail-img");
+  imgEl.src = cur ? cur.fullUrl : "";
+  imgEl.alt = `${ctx.model.name || "Model"} sample ${ctx.imgIdx + 1}`;
+  const dims = cur?.width && cur?.height ? ` · ${cur.width}×${cur.height}` : "";
+  $("civ-detail-img-meta").textContent = images.length ? `${ctx.imgIdx + 1} / ${images.length}${dims}` : "No image";
+  $("civ-detail-prev").classList.toggle("hidden", images.length <= 1);
+  $("civ-detail-next").classList.toggle("hidden", images.length <= 1);
+
+  const thumbs = $("civ-detail-thumbs");
+  thumbs.innerHTML = "";
+  if (images.length > 1) {
+    images.forEach((im, idx) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = `civ-detail-thumb${idx === ctx.imgIdx ? " active" : ""}`;
+      b.innerHTML = `<img src="${esc(im.thumbUrl)}" loading="lazy" alt="Sample ${idx + 1}" />`;
+      b.onclick = () => {
+        ctx.imgIdx = idx;
+        renderCivitaiDetailStage();
+      };
+      thumbs.appendChild(b);
+    });
+  }
+}
+
+function renderCivitaiDetailModal() {
+  const ctx = state.civitaiDetail;
+  if (!ctx) return;
+  const m = ctx.model;
+  const versions = m.modelVersions || [];
+  const ver = versions[ctx.verIdx] || versions[0] || {};
+  const creator = m.creator?.username ? `@${m.creator.username}` : "";
+  const dlCount = m.stats?.downloadCount ? `${formatCompactCount(m.stats.downloadCount)} downloads` : "";
+
+  $("civ-detail-title").textContent = m.name || "Model details";
+  $("civ-detail-sub").textContent = [creator, m.type, ver.baseModel, dlCount].filter(Boolean).join(" · ");
+  $("civ-detail-open").href = `https://${ctx.source}/models/${encodeURIComponent(m.id)}`;
+
+  const verSel = $("civ-detail-ver-select");
+  verSel.innerHTML = versions
+    .map((v, i) => `<option value="${i}"${i === ctx.verIdx ? " selected" : ""}>${esc(v.name || "Version")}${v.baseModel ? ` (${esc(v.baseModel)})` : ""}</option>`)
+    .join("");
+  verSel.onchange = () => {
+    ctx.verIdx = parseInt(verSel.value, 10) || 0;
+    ctx.imgIdx = 0;
+    renderCivitaiDetailModal();
+  };
+
+  renderCivitaiDetailStage();
+
+  const guide = buildModelGuide({
+    name: `${m.name || ""} ${ver.name || ""}`,
+    baseModel: ver.baseModel || "",
+    type: m.type || "Checkpoint",
+    description: m.description || "",
+    verDescription: ver.description || "",
+    trainedWords: ver.trainedWords || [],
+  });
+
+  const guideBox = $("civ-detail-guide");
+  guideBox.innerHTML = `
+    <div class="row-between">
+      <span class="field-label">Recommended Model Guide · ${esc(guide.label)}${guide.fromCreator ? " (Creator hints)" : ""}</span>
+      <button id="civ-detail-apply-guide" type="button" class="btn btn-primary btn-sm">Apply Guide to Studio</button>
+    </div>
+    <div class="civ-guide-grid">
+      <div class="civ-guide-stat"><span class="civ-guide-stat-label">Sampler</span><span class="civ-guide-stat-val">${esc(guide.sampler)}</span></div>
+      <div class="civ-guide-stat"><span class="civ-guide-stat-label">Steps</span><span class="civ-guide-stat-val">${esc(guide.stepsRange)} (${guide.steps})</span></div>
+      <div class="civ-guide-stat"><span class="civ-guide-stat-label">CFG Scale</span><span class="civ-guide-stat-val">${esc(guide.cfgRange)} (${guide.cfg})</span></div>
+      <div class="civ-guide-stat"><span class="civ-guide-stat-label">Size</span><span class="civ-guide-stat-val">${guide.width}×${guide.height}</span></div>
+      <div class="civ-guide-stat"><span class="civ-guide-stat-label">${guide.loraWeight ? "LoRA Weight" : "Clip Skip"}</span><span class="civ-guide-stat-val">${esc(guide.loraWeight || String(guide.clipSkip))}</span></div>
+    </div>
+    <p class="civ-guide-tip">${esc(guide.tip)}</p>`;
+  $("civ-detail-apply-guide").onclick = () => applyModelGuideToStudio(guide, { insertTriggers: guide.triggers.length > 0, switchToStudio: true });
+
+  const trigWrap = $("civ-detail-triggers-wrap");
+  const trigList = $("civ-detail-triggers");
+  trigList.innerHTML = "";
+  if (guide.triggers.length) {
+    trigWrap.classList.remove("hidden");
+    for (const kw of guide.triggers) {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "civ-trigger-chip";
+      chip.title = "Click to copy keyword";
+      chip.textContent = kw;
+      chip.onclick = () => copyTextToClipboard(kw, `Copied "${kw}"`);
+      trigList.appendChild(chip);
+    }
+    $("civ-detail-copy-triggers").onclick = () => copyTextToClipboard(guide.triggers.join(", "), "Copied all keywords");
+    $("civ-detail-insert-triggers").onclick = () => {
+      guide.triggers.slice(0, 8).forEach((w) => insertTriggerWord(w));
+      toast("Inserted keywords into Studio prompt");
+    };
+  } else {
+    trigWrap.classList.add("hidden");
+  }
+
+  const filesWrap = $("civ-detail-files");
+  filesWrap.innerHTML = "";
+  const files = ver.files || [];
+  if (!files.length) {
+    filesWrap.innerHTML = `<p class="muted-copy">No downloadable files on this version.</p>`;
+  } else {
+    for (const f of files) {
+      const installed = findInstalledItem(f.name);
+      const row = document.createElement("div");
+      row.className = "civ-file-row";
+      const dlKey = `${ver.id}:${f.name}`;
+      row.innerHTML = `
+        <div class="civ-file-meta">
+          <span class="civ-file-name" title="${esc(f.name)}">${esc(f.name)}</span>
+          <span class="civ-file-sub">${esc(formatFileBadges(f) || "Model file")}${f.primary ? " · Primary" : ""}</span>
+        </div>
+        <button type="button" class="btn ${installed ? "btn-secondary is-installed" : "btn-primary"} btn-sm" data-civ-dl-key="${esc(dlKey)}">
+          <span>${installed ? "Use in Studio" : "Download"}</span>
+        </button>`;
+      const btn = row.querySelector("button");
+      btn.onclick = async () => {
+        if (installed) return useInstalledInStudio(installed, guide);
+        btn.disabled = true;
+        try {
+          await startCivitaiDownload(m, ver, f);
+        } catch (err) {
+          toast(err.message, true);
+          btn.disabled = false;
+        }
+      };
+      filesWrap.appendChild(row);
+    }
+  }
+
+  const descText = stripHtmlText(`${ver.description || ""} ${m.description || ""}`);
+  $("civ-detail-desc").textContent = descText || "No creator notes provided.";
+  $("civ-detail-desc-wrap").open = Boolean(descText && descText.length < 320);
+  syncCivitaiDownloadButtons();
+}
+
 function renderCivitaiGrid() {
   const grid = $("civitai-grid");
   $("civitai-page").textContent = `Page ${state.civitaiPage}`;
   $("civitai-prev").disabled = state.civitaiPage <= 1;
-  $("civitai-next").disabled = state.civitaiItems.length < 20;
+  $("civitai-next").disabled = !state.civitaiNextCursor;
 
   grid.innerHTML = "";
   if (!state.civitaiItems.length) {
@@ -2227,9 +3072,21 @@ function renderCivitaiGrid() {
 
   state.civitaiItems.forEach((m, idx) => {
     const versions = m.modelVersions || [];
-    const firstVer = versions[0];
-    const previewImg = firstVer?.images?.find((im) => !String(im.url || "").endsWith(".mp4")) || firstVer?.images?.[0];
-    const modelUrl = `https://${state.civitaiSource}/models/${encodeURIComponent(m.id)}`;
+    let activeVerIdx = 0;
+    let activeImgIdx = 0;
+    const firstVer = versions[0] || {};
+    const images0 = getCivitaiImages(firstVer);
+    const firstImg = images0[0];
+    const firstFile = pickCivitaiFile(firstVer.files || []);
+    const installed0 = firstFile ? findInstalledItem(firstFile.name) : null;
+    const guide0 = buildModelGuide({
+      name: `${m.name || ""} ${firstVer.name || ""}`,
+      baseModel: firstVer.baseModel || "",
+      type: m.type || "Checkpoint",
+      description: m.description || "",
+      verDescription: firstVer.description || "",
+      trainedWords: firstVer.trainedWords || [],
+    });
 
     const card = document.createElement("div");
     card.className = "civ-card";
@@ -2237,59 +3094,207 @@ function renderCivitaiGrid() {
 
     const verOpts = versions
       .map((v, vi) => {
-        const f = (v.files || []).find((x) => x.primary) || (v.files || [])[0];
-        const sizeMb = f?.sizeKB ? `${(f.sizeKB / 1024).toFixed(0)} MB` : "";
-        return `<option value="${vi}">${esc(v.name || "Version")} ${v.baseModel ? `(${esc(v.baseModel)})` : ""} ${sizeMb}</option>`;
+        const f = pickCivitaiFile(v.files || []);
+        const badge = formatFileBadges(f);
+        return `<option value="${vi}">${esc(v.name || "Version")}${v.baseModel ? ` (${esc(v.baseModel)})` : ""}${badge ? ` · ${esc(badge)}` : ""}</option>`;
       })
       .join("");
 
+    const triggersHtml = guide0.triggers.length
+      ? `<div class="civ-trigger-strip">${guide0.triggers
+          .slice(0, 3)
+          .map((kw) => `<button type="button" class="civ-trigger-chip" data-civ-kw="${esc(kw)}" title="Click to copy trigger word">${esc(kw)}</button>`)
+          .join("")}${guide0.triggers.length > 3 ? `<span class="muted-copy">+${guide0.triggers.length - 3}</span>` : ""}</div>`
+      : "";
+
     card.innerHTML = `
-      <div class="civ-cover">
-        ${previewImg?.url ? `<img src="${esc(previewImg.url)}" loading="lazy" alt="${esc(m.name)}" />` : ""}
+      <div class="civ-cover" tabindex="0" role="button" aria-label="Inspect ${esc(m.name)}">
+        ${
+          firstImg
+            ? `<img class="civ-cover-blur" src="${esc(firstImg.thumbUrl)}" loading="lazy" alt="" aria-hidden="true" />
+               <img class="civ-cover-img" src="${esc(firstImg.cardUrl)}" loading="lazy" alt="${esc(m.name)}" />`
+            : `<span class="civ-cover-empty">No preview</span>`
+        }
+        ${
+          images0.length > 1
+            ? `<button type="button" class="civ-cover-nav civ-cover-prev" aria-label="Previous image">‹</button>
+               <button type="button" class="civ-cover-nav civ-cover-next" aria-label="Next image">›</button>`
+            : ""
+        }
+        <div class="civ-cover-top">
+          <div class="civ-cover-top-left">
+            ${installed0 ? `<span class="style-badge civ-badge-installed">Installed</span>` : ""}
+            ${guide0.turbo ? `<span class="style-badge civ-badge-turbo">Fast</span>` : ""}
+          </div>
+          ${images0.length > 1 ? `<span class="civ-cover-counter">1 / ${images0.length}</span>` : ""}
+        </div>
         <div class="civ-cover-badges">
           <span class="style-badge">${esc(m.type || "Model")}</span>
-          ${firstVer?.baseModel ? `<span class="style-badge">${esc(firstVer.baseModel)}</span>` : ""}
+          ${firstVer.baseModel ? `<span class="style-badge">${esc(firstVer.baseModel)}</span>` : ""}
         </div>
       </div>
       <div class="civ-body">
         <h3 class="civ-title" title="${esc(m.name)}">${esc(m.name)}</h3>
+        <div class="civ-meta-row">
+          <span class="truncate">${esc(m.creator?.username ? `@${m.creator.username}` : "Civitai")}</span>
+          <span>${m.stats?.downloadCount ? `${formatCompactCount(m.stats.downloadCount)} dl` : ""}</span>
+        </div>
+        <div class="civ-guide-pill" title="Recommended settings">${esc(guide0.sampler)} · ${guide0.steps} steps · CFG ${guide0.cfg}</div>
+        ${triggersHtml}
         ${versions.length ? `<select class="civ-ver-select" aria-label="Select version">${verOpts}</select>` : ""}
         <div class="civ-actions">
-          <button type="button" class="btn btn-primary btn-sm civ-dl-btn">${svgIcon("download", true)}<span>Download</span></button>
-          <a target="_blank" rel="noopener noreferrer" href="${esc(modelUrl)}" class="btn btn-ghost btn-sm">Open</a>
+          <button type="button" class="btn ${installed0 ? "btn-secondary is-installed" : "btn-primary"} btn-sm civ-dl-btn" data-civ-dl-key="${esc(
+            `${firstVer.id || 0}:${firstFile?.name || ""}`
+          )}">${svgIcon("download", true)}<span>${installed0 ? "Use in Studio" : "Download"}</span></button>
+          <button type="button" class="btn btn-secondary btn-sm civ-guide-btn">Guide</button>
         </div>
       </div>`;
 
+    const coverEl = card.querySelector(".civ-cover");
+    const fgImg = card.querySelector(".civ-cover-img");
+    const blurImg = card.querySelector(".civ-cover-blur");
+    if (fgImg) {
+      if (fgImg.complete && fgImg.naturalWidth > 0) fgImg.classList.add("is-loaded");
+      fgImg.addEventListener("load", () => fgImg.classList.add("is-loaded"));
+    }
+
+    const updateCardImage = () => {
+      const ver = versions[activeVerIdx] || {};
+      const imgs = getCivitaiImages(ver);
+      if (!imgs.length || !fgImg) return;
+      activeImgIdx = (activeImgIdx + imgs.length) % imgs.length;
+      fgImg.classList.remove("is-loaded");
+      fgImg.src = imgs[activeImgIdx].cardUrl;
+      if (blurImg) blurImg.src = imgs[activeImgIdx].thumbUrl;
+      const counter = card.querySelector(".civ-cover-counter");
+      if (counter) counter.textContent = `${activeImgIdx + 1} / ${imgs.length}`;
+    };
+
+    const prevImgBtn = card.querySelector(".civ-cover-prev");
+    const nextImgBtn = card.querySelector(".civ-cover-next");
+    if (prevImgBtn) {
+      prevImgBtn.onclick = (e) => {
+        e.stopPropagation();
+        activeImgIdx -= 1;
+        updateCardImage();
+      };
+    }
+    if (nextImgBtn) {
+      nextImgBtn.onclick = (e) => {
+        e.stopPropagation();
+        activeImgIdx += 1;
+        updateCardImage();
+      };
+    }
+
+    coverEl.onclick = () => openCivitaiDetail(m, activeVerIdx);
+    coverEl.onkeydown = (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        openCivitaiDetail(m, activeVerIdx);
+      }
+    };
+    card.querySelector(".civ-title").onclick = () => openCivitaiDetail(m, activeVerIdx);
+    card.querySelector(".civ-guide-btn").onclick = () => openCivitaiDetail(m, activeVerIdx);
+
+    card.querySelectorAll("[data-civ-kw]").forEach((kwBtn) => {
+      kwBtn.onclick = () => copyTextToClipboard(kwBtn.dataset.civKw, `Copied "${kwBtn.dataset.civKw}"`);
+    });
+
     const verSel = card.querySelector(".civ-ver-select");
     const dlBtn = card.querySelector(".civ-dl-btn");
+    if (verSel) {
+      verSel.onchange = () => {
+        activeVerIdx = parseInt(verSel.value, 10) || 0;
+        activeImgIdx = 0;
+        updateCardImage();
+        const ver = versions[activeVerIdx] || {};
+        const file = pickCivitaiFile(ver.files || []);
+        const inst = file ? findInstalledItem(file.name) : null;
+        dlBtn.dataset.civDlKey = `${ver.id || 0}:${file?.name || ""}`;
+        dlBtn.classList.toggle("is-installed", Boolean(inst));
+        dlBtn.classList.toggle("btn-primary", !inst);
+        dlBtn.classList.toggle("btn-secondary", Boolean(inst));
+        dlBtn.querySelector("span").textContent = inst ? "Use in Studio" : "Download";
+        syncCivitaiDownloadButtons();
+      };
+    }
+
     dlBtn.onclick = async () => {
-      const vi = verSel ? parseInt(verSel.value, 10) || 0 : 0;
-      const ver = versions[vi];
-      const file = (ver?.files || []).find((x) => x.primary) || (ver?.files || [])[0];
-      if (!ver || !file) return toast("No downloadable file on this version", true);
+      const ver = versions[activeVerIdx] || {};
+      const file = pickCivitaiFile(ver.files || []);
+      const inst = file ? findInstalledItem(file.name) : null;
+      if (inst) {
+        const g = buildModelGuide({
+          name: `${m.name || ""} ${ver.name || ""}`,
+          baseModel: ver.baseModel || "",
+          type: m.type || "Checkpoint",
+          description: m.description || "",
+          verDescription: ver.description || "",
+          trainedWords: ver.trainedWords || [],
+        });
+        return useInstalledInStudio(inst, g);
+      }
       dlBtn.disabled = true;
       try {
-        await apiJson("/api/v1/civitai/download", {
-          method: "POST",
-          body: JSON.stringify({
-            source: state.civitaiSource,
-            version_id: ver.id,
-            filename: file.name,
-            model_type: m.type || "Checkpoint",
-            api_key: getCivitaiKey() || null,
-          }),
-        });
-        toast(`Downloading ${file.name}…`);
-        pollCivitaiDownloads();
+        await startCivitaiDownload(m, ver, file);
       } catch (err) {
         toast(err.message, true);
-      } finally {
         dlBtn.disabled = false;
       }
     };
     grid.appendChild(card);
   });
+  syncCivitaiDownloadButtons();
 }
+
+on("civ-detail-close", "click", () => closeModal("civitai-detail-modal"));
+on("civ-detail-prev", "click", () => {
+  if (!state.civitaiDetail) return;
+  const ver = (state.civitaiDetail.model.modelVersions || [])[state.civitaiDetail.verIdx];
+  const len = getCivitaiImages(ver).length;
+  if (len <= 1) return;
+  state.civitaiDetail.imgIdx = (state.civitaiDetail.imgIdx - 1 + len) % len;
+  renderCivitaiDetailStage();
+});
+on("civ-detail-next", "click", () => {
+  if (!state.civitaiDetail) return;
+  const ver = (state.civitaiDetail.model.modelVersions || [])[state.civitaiDetail.verIdx];
+  const len = getCivitaiImages(ver).length;
+  if (len <= 1) return;
+  state.civitaiDetail.imgIdx = (state.civitaiDetail.imgIdx + 1) % len;
+  renderCivitaiDetailStage();
+});
+
+on("btn-civitai-nsfw", "click", () => {
+  state.civitaiNsfw = !state.civitaiNsfw;
+  const btn = $("btn-civitai-nsfw");
+  btn.textContent = state.civitaiNsfw ? "NSFW: On" : "NSFW: Off";
+  btn.setAttribute("aria-pressed", String(state.civitaiNsfw));
+  btn.classList.toggle("is-accent", state.civitaiNsfw);
+  loadCivitaiModels({ resetPage: true });
+});
+
+$$("#civitai-quick-chips .choice-btn").forEach((btn) =>
+  btn.addEventListener("click", () => {
+    const wasActive = btn.classList.contains("active");
+    $$("#civitai-quick-chips .choice-btn").forEach((b) => b.classList.remove("active"));
+    if (wasActive) {
+      $("civitai-search").value = "";
+      $("civitai-base-model").value = "";
+      state.civitaiType = "All";
+      $$("#civitai-type-bar .choice-btn").forEach((b) => b.classList.toggle("active", b.dataset.civType === "All"));
+      return loadCivitaiModels({ resetPage: true });
+    }
+    btn.classList.add("active");
+    $("civitai-search").value = btn.dataset.civQuickQuery || "";
+    $("civitai-base-model").value = btn.dataset.civQuickBase || "";
+    const qType = btn.dataset.civQuickType || "All";
+    state.civitaiType = qType;
+    $$("#civitai-type-bar .choice-btn").forEach((b) => b.classList.toggle("active", b.dataset.civType === qType));
+    loadCivitaiModels({ resetPage: true });
+  })
+);
 
 $$("#civitai-source-seg .seg-btn").forEach((btn) =>
   btn.addEventListener("click", () => {
@@ -2323,28 +3328,62 @@ on("civitai-prev", "click", () => {
   }
 });
 on("civitai-next", "click", () => {
+  if (!state.civitaiNextCursor) return;
+  state.civitaiCursors[state.civitaiPage] = state.civitaiNextCursor;
   state.civitaiPage += 1;
   loadCivitaiModels();
 });
+async function refreshSecretsStatus() {
+  const statusEl = $("civitai-key-status");
+  if (!statusEl) return;
+  try {
+    const st = await apiJson("/api/v1/settings/secrets");
+    if (st.civitai_api_key_set) {
+      statusEl.textContent = `Saved in .env (${st.civitai_api_key_preview || "set"}) · MCP ready`;
+    } else {
+      statusEl.textContent = "Not saved in .env yet.";
+    }
+  } catch {
+    statusEl.textContent = "";
+  }
+}
+
 on("btn-civitai-key", "click", () => {
   $("civitai-key-input").value = getCivitaiKey();
   togglePopover("popover-civitai-key", $("btn-civitai-key"));
+  refreshSecretsStatus();
 });
-on("btn-civitai-key-save", "click", () => {
+on("btn-civitai-key-save", "click", async () => {
   const val = $("civitai-key-input").value.trim();
   if (val) localStorage.setItem(CIVITAI_KEY_STORAGE, val);
   else localStorage.removeItem(CIVITAI_KEY_STORAGE);
+  try {
+    await apiJson("/api/v1/settings/secrets", {
+      method: "POST",
+      body: JSON.stringify({ civitai_api_key: val }),
+    });
+  } catch (err) {
+    toast(err.message || "Could not save .env", true);
+  }
   closePopovers();
-  toast(val ? "Civitai API key saved" : "Civitai API key cleared");
+  toast(val ? "Civitai API key saved to .env (UI + MCP)" : "Civitai API key cleared");
+  if (!$("view-civitai").classList.contains("hidden")) loadCivitaiModels({ resetPage: true });
 });
-on("btn-civitai-key-clear", "click", () => {
+on("btn-civitai-key-clear", "click", async () => {
   $("civitai-key-input").value = "";
   localStorage.removeItem(CIVITAI_KEY_STORAGE);
+  try {
+    await apiJson("/api/v1/settings/secrets", {
+      method: "POST",
+      body: JSON.stringify({ civitai_api_key: "" }),
+    });
+  } catch {}
   closePopovers();
-  toast("Civitai API key cleared");
+  toast("Civitai API key cleared from .env");
 });
 
 // ---------- Popover Triggers & Shortcuts ----------
+on("btn-open-presets", "click", () => togglePopover("popover-presets", $("btn-open-presets")));
 on("btn-open-loras", "click", () => togglePopover("popover-loras", $("btn-open-loras")));
 on("btn-open-shape", "click", () => togglePopover("popover-shape", $("btn-open-shape")));
 on("btn-open-hires", "click", () => togglePopover("popover-hires", $("btn-open-hires")));
@@ -2364,6 +3403,12 @@ document.addEventListener("keydown", (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && state.editorActive) {
     e.preventDefault();
     return undoMaskStroke();
+  }
+  if (!$("civitai-detail-modal").classList.contains("hidden")) {
+    if (e.key === "Escape") closeModal("civitai-detail-modal");
+    if (e.key === "ArrowLeft") $("civ-detail-prev").click();
+    if (e.key === "ArrowRight") $("civ-detail-next").click();
+    return;
   }
   if (!$("lightbox").classList.contains("hidden")) {
     if (e.key === "Escape") closeModal("lightbox");
@@ -2471,7 +3516,15 @@ function connectJobEvents() {
           toast("Agent generated image");
           const rel = job.result?.rel_paths?.[0] || job.result?.rel_path;
           if (rel && !state.editorActive) {
-            $("output-img").src = `/gallery/files/${encodeURI(rel)}`;
+            clearLivePreview();
+            const url = `/gallery/files/${encodeURI(rel)}`;
+            $("output-img").src = url;
+            $("btn-download-out").href = url;
+            $("stage-actions").classList.remove("hidden");
+            const m = job.result?.metadata;
+            if (m?.width && m?.height) {
+              $("output-meta-summary").textContent = `${m.width} × ${m.height}${job.result?.elapsed_s ? ` · ${job.result.elapsed_s}s` : ""}`;
+            }
             syncStageView();
           }
         }
@@ -2496,24 +3549,79 @@ on("btn-clear-completed-jobs", "click", async () => {
 });
 
 // ---------- Presets & Gateway Token ----------
-async function loadPresets() {
+function clearActivePreset({ silent = false } = {}) {
+  state.activePresetName = null;
+  if ($("prompt-prefix-input")) $("prompt-prefix-input").value = "";
+  if ($("prompt-suffix-input")) $("prompt-suffix-input").value = "";
+  renderPresetsUI();
+  syncContextStrip();
+  if (!silent) toast("Cleared active preset");
+}
+
+function renderPresetsUI() {
   const sel = $("preset-select");
-  if (!sel) return;
-  try {
-    const data = await apiJson("/api/v1/presets");
-    state.presets = data.presets || [];
+  if (sel) {
     sel.innerHTML = state.presets
       .map((p) => `<option value="${esc(p.name)}">${esc(p.name)}${p.builtin ? " (Built-in)" : ""}</option>`)
       .join("");
+    if (state.activePresetName && state.presets.some((p) => p.name === state.activePresetName)) {
+      sel.value = state.activePresetName;
+    }
+  }
+  const quick = $("preset-quick-list");
+  if (quick) {
+    quick.innerHTML = "";
+    if (!state.presets.length) {
+      quick.innerHTML = `<p class="muted-copy" style="padding:8px 4px">No presets available yet.</p>`;
+    } else {
+      for (const p of state.presets) {
+        const active = state.activePresetName === p.name;
+        const lCount = Array.isArray(p.loras) ? p.loras.length : 0;
+        const spec = [p.model || "Active model", lCount ? `${lCount} LoRA${lCount > 1 ? "s" : ""}` : "", `${p.steps} steps`, `CFG ${p.cfg_scale}`]
+          .filter(Boolean)
+          .join(" · ");
+        const sub = p.description ? `${p.description} — ${spec}` : spec;
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = `popover-row${active ? " active" : ""}`;
+        btn.innerHTML = `<span class="row-main"><span class="row-title">${esc(p.name)}${p.builtin ? " (Built-in)" : ""}</span><span class="row-sub">${esc(sub)}</span></span>${active ? svgIcon("check", true) : ""}`;
+        btn.onclick = () => {
+          applyPresetByName(p.name);
+          closePopovers();
+        };
+        quick.appendChild(btn);
+      }
+    }
+  }
+}
+
+async function loadPresets() {
+  try {
+    const data = await apiJson("/api/v1/presets");
+    state.presets = data.presets || [];
+    renderPresetsUI();
   } catch {}
 }
 
-function applySelectedPreset() {
-  const name = $("preset-select")?.value;
+function applyPresetByName(name) {
   const p = state.presets.find((x) => x.name === name);
   if (!p) return;
   if (p.model && state.models.some((m) => m.name === p.model)) {
     $("model-select").value = p.model;
+    renderSetupModelButton();
+  }
+  if (Array.isArray(p.loras)) {
+    state.activeLoras = p.loras
+      .filter((x) => x && x.name)
+      .map((x) => {
+        const installed = state.loras.find((l) => l.name === x.name || l.name.toLowerCase().includes(String(x.name).toLowerCase()));
+        return {
+          name: installed ? installed.name : x.name,
+          weight: Number(x.weight ?? 1.0),
+          trigger_words: installed?.trigger_words || [],
+        };
+      });
+    renderLorasUI();
   }
   $("width-input").value = String(p.width || 1024);
   $("height-input").value = String(p.height || 1024);
@@ -2522,6 +3630,8 @@ function applySelectedPreset() {
   $("sampler-select").value = p.sampler || "auto";
   $("vram-profile").value = p.vram_profile || "auto";
   $("neg-prompt-input").value = p.negative_prompt || "";
+  if ($("prompt-prefix-input")) $("prompt-prefix-input").value = p.prompt_prefix || "";
+  if ($("prompt-suffix-input")) $("prompt-suffix-input").value = p.prompt_suffix || "";
   if (p.upscale_factor && p.upscale_factor > 1.01) {
     state.hiresScale = p.upscale_factor;
     state.hiresDenoise = p.hires_denoise ?? 0.42;
@@ -2532,16 +3642,22 @@ function applySelectedPreset() {
   state.manualSteps = true;
   state.manualCfg = true;
   state.manualProfile = true;
+  state.manualSampler = true;
+  state.activePresetName = p.name;
   updateShapeLabel();
   syncStepsUI();
+  renderPresetsUI();
   syncContextStrip();
+  refreshPlan();
   toast(`Applied preset "${p.name}"`);
 }
 
-on("btn-apply-preset", "click", applySelectedPreset);
+function applySelectedPreset() {
+  applyPresetByName($("preset-select")?.value);
+}
 
-on("btn-save-preset", "click", async () => {
-  const raw = window.prompt("Preset name (letters, digits, _ or -):", "");
+async function saveCurrentAsPreset() {
+  const raw = window.prompt("Preset name (letters, digits, _ or -):", state.activePresetName || "");
   if (!raw || !raw.trim()) return;
   try {
     await apiJson("/api/v1/presets", {
@@ -2558,25 +3674,33 @@ on("btn-save-preset", "click", async () => {
         sampler: $("sampler-select").value,
         vram_profile: $("vram-profile").value,
         negative_prompt: $("neg-prompt-input").value || "",
+        prompt_prefix: $("prompt-prefix-input")?.value || "",
+        prompt_suffix: $("prompt-suffix-input")?.value || "",
         upscale_factor: state.hiresScale,
         hires_upscaler: $("hires-upscaler-select").value || null,
         hires_steps: parseInt($("hires-steps-input").value, 10) || 0,
         hires_denoise: state.hiresDenoise,
       }),
     });
+    state.activePresetName = raw.trim();
     await loadPresets();
-    $("preset-select").value = raw.trim();
+    syncContextStrip();
     toast(`Saved preset "${raw.trim()}"`);
   } catch (err) {
     toast(err.message, true);
   }
-});
+}
+
+on("btn-apply-preset", "click", applySelectedPreset);
+on("btn-save-preset", "click", saveCurrentAsPreset);
+if ($("btn-quick-save-preset")) on("btn-quick-save-preset", "click", saveCurrentAsPreset);
 
 on("btn-delete-preset", "click", async () => {
   const name = $("preset-select")?.value;
   if (!name) return;
   try {
     await apiJson(`/api/v1/presets/${encodeURIComponent(name)}`, { method: "DELETE" });
+    if (state.activePresetName === name) clearActivePreset({ silent: true });
     await loadPresets();
     toast(`Deleted preset "${name}"`);
   } catch (err) {

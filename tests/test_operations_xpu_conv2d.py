@@ -59,8 +59,8 @@ class TestForgeOperationsXPU(unittest.TestCase):
         try:
             lin = ForgeOperationsXPU.Linear(6, 4, bias=True)
             lin.parameters_manual_cast = True
-            lin.weight.data = lin.weight.data.to(torch.float8_e4m3fn)
-            lin.bias.data = torch.ones(4, dtype=torch.float16)
+            lin.weight = torch.nn.Parameter(torch.randn(4, 6, dtype=torch.float16).to(torch.float8_e4m3fn), requires_grad=False)
+            lin.bias = torch.nn.Parameter(torch.ones(4, dtype=torch.float16), requires_grad=False)
 
             x = torch.randn(2, 5, 6, dtype=torch.float16)
             out = lin(x)

@@ -6,6 +6,7 @@ mod jobs;
 mod mcp;
 mod presets;
 mod proxy;
+mod secrets;
 mod worker;
 
 use axum::{
@@ -26,7 +27,8 @@ use jobs::JobManager;
 use mcp::McpState;
 use presets::PresetState;
 use proxy::ProxyState;
-use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
+use secrets::{default_env_path, get_secrets_handler, save_secrets_handler, SecretStore};
+use std::{net::SocketAddr, path::{Path, PathBuf}, sync::Arc, time::Duration};
 use tower_http::cors::CorsLayer;
 use tracing::info;
 use worker::WorkerSupervisor;
@@ -162,6 +164,7 @@ fn build_router(
     job_manager: JobManager,
     preset_state: PresetState,
     supervisor: Arc<WorkerSupervisor>,
+    secret_store: SecretStore,
     api_token: Option<String>,
 ) -> Router {
     let mcp_state = McpState {
@@ -239,6 +242,13 @@ fn build_router(
         )
         .with_state(mcp_state);
 
+    let settings_routes = Router::new()
+        .route(
+            "/api/v1/settings/secrets",
+            get(get_secrets_handler).post(save_secrets_handler),
+        )
+        .with_state(secret_store);
+
     let token_state = api_token
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
@@ -255,6 +265,7 @@ fn build_router(
         .merge(job_routes)
         .merge(preset_routes)
         .merge(gallery_routes)
+        .merge(settings_routes)
         .merge(proxy_routes)
         .merge(mcp_routes)
         .layer(middleware::from_fn_with_state(token_state, api_token_middleware))
@@ -264,9 +275,44 @@ fn build_router(
         )
 }
 
+fn resolve_python_bin(raw: &str, models_dir: &Path) -> String {
+    if raw != "python3" {
+        return raw.to_string();
+    }
+    let rel_venv = if cfg!(windows) {
+        Path::new("venv").join("Scripts").join("python.exe")
+    } else {
+        Path::new("venv").join("bin").join("python")
+    };
+    if let Some(root) = models_dir.parent() {
+        let candidate = root.join(&rel_venv);
+        if candidate.is_file() {
+            return candidate.to_string_lossy().into_owned();
+        }
+    }
+    if rel_venv.is_file() {
+        return rel_venv.to_string_lossy().into_owned();
+    }
+    raw.to_string()
+}
+
+fn resolve_server_script(raw: &Path, models_dir: &Path) -> PathBuf {
+    if raw == Path::new("server.py") && !raw.exists() {
+        if let Some(root) = models_dir.parent() {
+            let candidate = root.join("server.py");
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+    }
+    raw.to_path_buf()
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
+    let python_bin = resolve_python_bin(&cli.python_bin, &cli.models_dir);
+    let server_script = resolve_server_script(&cli.server_script, &cli.models_dir);
     let resolved_token = cli.api_token.clone().or_else(|| {
         std::env::var("ARC_FORGE_API_TOKEN")
             .ok()
@@ -283,8 +329,8 @@ async fn main() -> anyhow::Result<()> {
         std::fs::create_dir_all(&cli.models_dir)?;
 
         let supervisor = WorkerSupervisor::new(
-            cli.python_bin,
-            cli.server_script,
+            python_bin.clone(),
+            server_script.clone(),
             cli.python_host,
             cli.python_port,
             cli.models_dir.clone(),
@@ -303,11 +349,12 @@ async fn main() -> anyhow::Result<()> {
         let job_manager = JobManager::new(proxy_state.clone(), cli.outputs_dir.clone());
         job_manager.start_worker();
 
+        let secret_store = SecretStore::load(default_env_path(&cli.models_dir));
         let mcp_state = McpState {
             proxy: proxy_state,
             gallery: GalleryState::new(cli.outputs_dir.clone()),
-            civitai: civitai::CivitaiState::new(cli.models_dir.clone())?,
-            hf: HfState::new(cli.models_dir)?,
+            civitai: civitai::CivitaiState::with_secrets(cli.models_dir.clone(), secret_store.clone())?,
+            hf: HfState::with_secrets(cli.models_dir, secret_store)?,
             jobs: job_manager,
             presets: PresetState::new(cli.outputs_dir),
             supervisor: supervisor.clone(),
@@ -325,8 +372,8 @@ async fn main() -> anyhow::Result<()> {
     std::fs::create_dir_all(&cli.models_dir)?;
 
     let supervisor = WorkerSupervisor::new(
-        cli.python_bin,
-        cli.server_script,
+        python_bin,
+        server_script,
         cli.python_host,
         cli.python_port,
         cli.models_dir.clone(),
@@ -344,14 +391,16 @@ async fn main() -> anyhow::Result<()> {
     let job_manager = JobManager::new(proxy_state.clone(), cli.outputs_dir.clone());
     job_manager.start_worker();
 
+    let secret_store = SecretStore::load(default_env_path(&cli.models_dir));
     let app = build_router(
         GalleryState::new(cli.outputs_dir.clone()),
         proxy_state,
-        civitai::CivitaiState::new(cli.models_dir.clone())?,
-        HfState::new(cli.models_dir)?,
+        civitai::CivitaiState::with_secrets(cli.models_dir.clone(), secret_store.clone())?,
+        HfState::with_secrets(cli.models_dir, secret_store.clone())?,
         job_manager,
         PresetState::new(cli.outputs_dir),
         supervisor.clone(),
+        secret_store,
         resolved_token,
     );
 
@@ -387,14 +436,16 @@ mod tests {
             python_base_url: "http://127.0.0.1:7861".into(),
         };
         let jobs = JobManager::new(proxy.clone(), tmp.clone());
+        let secrets = SecretStore::load(tmp.join(".env"));
         build_router(
             GalleryState::new(tmp.clone()),
             proxy,
-            civitai::CivitaiState::new(tmp.clone()).unwrap(),
-            HfState::new(tmp.clone()).unwrap(),
+            civitai::CivitaiState::with_secrets(tmp.clone(), secrets.clone()).unwrap(),
+            HfState::with_secrets(tmp.clone(), secrets.clone()).unwrap(),
             jobs,
             PresetState::new(tmp.clone()),
             sup,
+            secrets,
             api_token,
         )
     }

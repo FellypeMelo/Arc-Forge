@@ -115,7 +115,10 @@
           </div>
 
           <div id="stage-result" class="stage-result hidden">
-            <div class="result-frame"><img id="output-img" alt="Generated image" /></div>
+            <div class="result-frame">
+              <img id="output-img" alt="Generated image" />
+              <div id="live-preview-badge" class="live-preview-badge hidden" aria-live="polite">Live preview</div>
+            </div>
             <div id="stage-filmstrip" class="stage-filmstrip hidden" aria-label="Generated batch"></div>
             <div id="stage-actions" class="stage-actions hidden">
               <button id="btn-stage-edit" type="button" class="btn btn-secondary btn-sm">
@@ -185,6 +188,7 @@
           <div id="composer-card" class="composer">
             <div id="gen-progress-track" class="progress-track" aria-hidden="true"><div id="gen-bar" class="progress-fill"></div></div>
             <div id="composer-context" class="composer-context hidden">
+              <div id="active-preset-pill" class="context-pill is-accent hidden"></div>
               <div id="active-loras" class="chip-list"></div>
               <div id="active-hires-pill" class="context-pill is-accent hidden"></div>
               <div id="active-edit-pill" class="context-pill hidden"></div>
@@ -192,6 +196,10 @@
             <textarea id="prompt-input" name="prompt" rows="1" autocomplete="off" aria-label="Image description" placeholder="Describe what you want to create…"></textarea>
             <div class="composer-bar">
               <div class="composer-controls">
+                <button id="btn-open-presets" type="button" class="btn btn-secondary btn-sm" aria-expanded="false" aria-controls="popover-presets" title="One-click art direction &amp; quality presets">
+                  <svg class="ic ic-sm" aria-hidden="true"><use href="#ic-sparkles"/></svg>
+                  <span id="preset-btn-label">Presets</span>
+                </button>
                 <button id="btn-open-loras" type="button" class="btn btn-secondary btn-sm" aria-expanded="false" aria-controls="popover-loras">
                   <svg class="ic ic-sm" aria-hidden="true"><use href="#ic-layers"/></svg>
                   <span>Styles</span>
@@ -244,6 +252,7 @@
           </div>
           <div id="styles-filter-bar" class="styles-filter-bar" role="group" aria-label="Filter styles">
             <button type="button" class="choice-btn active" data-style-filter="all">All</button>
+            <button type="button" class="choice-btn" data-style-filter="anima">Anima</button>
             <button type="button" class="choice-btn" data-style-filter="sdxl">SDXL</button>
             <button type="button" class="choice-btn" data-style-filter="flux">Flux</button>
             <button type="button" class="choice-btn" data-style-filter="active">Active</button>
@@ -295,17 +304,25 @@
           </div>
           <div id="civitai-type-bar" class="styles-filter-bar" role="group" aria-label="Model type">
             <button type="button" class="choice-btn active" data-civ-type="All">All</button>
-            <button type="button" class="choice-btn" data-civ-type="LORA">LORA</button>
             <button type="button" class="choice-btn" data-civ-type="Checkpoint">Checkpoint</button>
+            <button type="button" class="choice-btn" data-civ-type="LORA">LORA</button>
+            <button type="button" class="choice-btn" data-civ-type="TextualInversion">Embedding</button>
             <button type="button" class="choice-btn" data-civ-type="Upscaler">Upscaler</button>
+            <button type="button" class="choice-btn" data-civ-type="VAE">VAE</button>
           </div>
           <div class="gallery-toolbar-actions">
             <select id="civitai-base-model" aria-label="Base model">
               <option value="" selected>All base models</option>
+              <option value="Anima">Anima</option>
               <option value="Flux.1 D">Flux.1 D</option>
+              <option value="Flux.1 S">Flux.1 S</option>
               <option value="SDXL 1.0">SDXL 1.0</option>
+              <option value="SDXL Turbo">SDXL Turbo</option>
+              <option value="SDXL Lightning">SDXL Lightning</option>
               <option value="Pony">Pony</option>
               <option value="Illustrious">Illustrious</option>
+              <option value="NoobAI">NoobAI</option>
+              <option value="SD 3.5">SD 3.5</option>
               <option value="SD 1.5">SD 1.5</option>
             </select>
             <select id="civitai-sort" aria-label="Sort models">
@@ -313,11 +330,24 @@
               <option value="Highest Rated">Highest Rated</option>
               <option value="Newest">Newest</option>
             </select>
-            <input id="civitai-search" type="search" name="civitai_search" autocomplete="off" aria-label="Search Civitai" placeholder="Search models & LoRAs…" />
+            <input id="civitai-search" type="search" name="civitai_search" autocomplete="off" aria-label="Search Civitai" placeholder="Search models, LoRAs, or paste Civitai URL / ID…" />
             <button id="btn-civitai-search" type="button" class="btn btn-secondary btn-sm">Search</button>
+            <button id="btn-civitai-nsfw" type="button" class="btn btn-ghost btn-sm" aria-pressed="false" title="Include NSFW results">NSFW: Off</button>
             <button id="btn-civitai-key" type="button" class="btn btn-ghost btn-sm" aria-expanded="false" aria-controls="popover-civitai-key">API Key</button>
             <a id="btn-civitai-open" target="_blank" rel="noopener noreferrer" class="btn btn-ghost btn-sm" href="https://civitai.com">Open site</a>
           </div>
+        </div>
+        <div id="civitai-quick-chips" class="civ-quick-chips" role="group" aria-label="Quick search presets">
+          <span class="field-label">Quick:</span>
+          <button type="button" class="choice-btn" data-civ-quick-query="realistic">Realistic</button>
+          <button type="button" class="choice-btn" data-civ-quick-query="anime">Anime</button>
+          <button type="button" class="choice-btn" data-civ-quick-base="SDXL 1.0">SDXL</button>
+          <button type="button" class="choice-btn" data-civ-quick-base="Flux.1 D">Flux</button>
+          <button type="button" class="choice-btn" data-civ-quick-query="lightning">Lightning</button>
+          <button type="button" class="choice-btn" data-civ-quick-base="Pony">Pony</button>
+          <button type="button" class="choice-btn" data-civ-quick-base="Anima">Anima</button>
+          <button type="button" class="choice-btn" data-civ-quick-base="Illustrious">Illustrious</button>
+          <button type="button" class="choice-btn" data-civ-quick-query="detailer" data-civ-quick-type="LORA">Detailer</button>
         </div>
         <div id="civitai-downloads-bar" class="civitai-downloads-bar hidden" aria-live="polite"></div>
         <div id="civitai-grid" class="civitai-grid"></div>
@@ -352,6 +382,10 @@
         </div>
       </div>
       <label class="field-col sheet-item" style="--si:0"><span>Avoid in image</span><textarea id="neg-prompt-input" rows="2" autocomplete="off" placeholder="Things to leave out, e.g. blurry, watermark…"></textarea></label>
+      <div class="two-col sheet-item" style="--si:0">
+        <label class="field-col"><span>Style prefix (auto-prepended)</span><textarea id="prompt-prefix-input" rows="2" autocomplete="off" placeholder="Optional art style prefix…"></textarea></label>
+        <label class="field-col"><span>Style suffix (auto-appended)</span><textarea id="prompt-suffix-input" rows="2" autocomplete="off" placeholder="Optional finishing / paper tags…"></textarea></label>
+      </div>
       <div class="two-col sheet-item" style="--si:1">
         <label class="field-col"><span>Seed</span>
           <div class="seed-row"><input id="seed-input" type="number" value="-1" /><button id="btn-random-seed" type="button" class="btn btn-secondary btn-sm" title="Randomize">Random</button></div>
@@ -401,6 +435,17 @@
       </details>
     </div>
   </aside>
+
+  <div id="popover-presets" class="popover hidden" role="dialog" aria-label="Presets">
+    <div class="popover-head">
+      <strong>Presets</strong>
+      <div class="drawer-actions">
+        <button id="btn-quick-save-preset" type="button" class="btn btn-ghost btn-sm">+ Save current</button>
+      </div>
+    </div>
+    <p class="muted-copy">One-click model, LoRAs, steps, CFG &amp; art direction.</p>
+    <div id="preset-quick-list" class="popover-list"></div>
+  </div>
 
   <div id="popover-loras" class="popover hidden" role="dialog" aria-label="Styles">
     <div class="popover-head">
@@ -499,7 +544,8 @@
     <div class="popover-head">
       <strong>Civitai API key</strong>
     </div>
-    <p class="muted-copy">Stored locally in your browser. Required for gated or NSFW downloads.</p>
+    <p class="muted-copy">Saved to <code>.env</code> on this machine and shared with Web UI + MCP. Required for gated or NSFW downloads.</p>
+    <p id="civitai-key-status" class="muted-copy"></p>
     <input id="civitai-key-input" type="password" autocomplete="off" aria-label="Civitai API key" placeholder="Paste API key…" />
     <div class="row-between">
       <button id="btn-civitai-key-clear" type="button" class="btn btn-ghost btn-sm">Clear</button>
@@ -579,10 +625,15 @@
         <span class="seg-thumb" aria-hidden="true"></span>
         <button type="button" class="seg-btn active" role="tab" aria-selected="true" data-lib-tab="models">Models</button>
         <button type="button" class="seg-btn" role="tab" aria-selected="false" data-lib-tab="loras">Styles</button>
+        <button type="button" class="seg-btn" role="tab" aria-selected="false" data-lib-tab="guide">Guide</button>
         <button type="button" class="seg-btn" role="tab" aria-selected="false" data-lib-tab="downloads">Downloads</button>
       </div>
       <div id="lib-pane-models" class="library-pane"><div id="models-inventory" class="inventory-list"></div></div>
       <div id="lib-pane-loras" class="library-pane hidden"><div id="loras-inventory" class="inventory-list"></div></div>
+      <div id="lib-pane-guide" class="library-pane hidden">
+        <p class="muted-copy">Recommended sampler, steps, CFG, and resolution per model family. Click Apply to load directly into Studio.</p>
+        <div id="model-guide-list" class="guide-grid"></div>
+      </div>
       <div id="lib-pane-downloads" class="library-pane hidden">
         <p class="muted-copy">Shared text encoders and image decoders are stored once and reused across models.</p>
         <div id="shared-deps-list" class="inventory-list"></div>
@@ -617,6 +668,63 @@
           <a id="lb-download" class="btn btn-secondary btn-sm" download href="#">Save</a>
         </div>
         <button id="lb-delete" type="button" class="btn btn-destructive btn-sm">Delete</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="civitai-detail-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="civ-detail-title">
+    <div class="modal-card modal-card-lg">
+      <div class="modal-head">
+        <div class="civ-detail-head-meta">
+          <h2 id="civ-detail-title" class="truncate">Model Guide &amp; Details</h2>
+          <span id="civ-detail-sub" class="muted-copy truncate"></span>
+        </div>
+        <div class="modal-head-actions">
+          <a id="civ-detail-open" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm" href="https://civitai.com">Open on Civitai</a>
+          <button id="civ-detail-close" type="button" class="btn btn-ghost btn-icon-sm" aria-label="Close model details">
+            <svg class="ic" aria-hidden="true"><use href="#ic-x"/></svg>
+          </button>
+        </div>
+      </div>
+      <div class="civ-detail-body">
+        <div class="civ-detail-media">
+          <div class="civ-detail-stage">
+            <img id="civ-detail-img" alt="Uncropped model sample preview" />
+            <button id="civ-detail-prev" type="button" class="btn btn-ghost btn-icon-sm civ-stage-nav civ-stage-prev" aria-label="Previous sample image">
+              <svg class="ic" aria-hidden="true"><use href="#ic-chev-l"/></svg>
+            </button>
+            <button id="civ-detail-next" type="button" class="btn btn-ghost btn-icon-sm civ-stage-nav civ-stage-next" aria-label="Next sample image">
+              <svg class="ic" aria-hidden="true"><use href="#ic-chev-r"/></svg>
+            </button>
+            <span id="civ-detail-img-meta" class="style-badge civ-stage-meta">1 / 1</span>
+          </div>
+          <div id="civ-detail-thumbs" class="civ-detail-thumbs"></div>
+        </div>
+        <div class="civ-detail-info">
+          <label class="field-col">
+            <span>Version</span>
+            <select id="civ-detail-ver-select"></select>
+          </label>
+          <div id="civ-detail-guide" class="civ-guide-box"></div>
+          <div id="civ-detail-triggers-wrap" class="civ-triggers-box hidden">
+            <div class="row-between">
+              <span class="field-label">LoRA Keywords / Trigger Words</span>
+              <div class="modal-head-actions">
+                <button id="civ-detail-copy-triggers" type="button" class="btn btn-ghost btn-sm">Copy all</button>
+                <button id="civ-detail-insert-triggers" type="button" class="btn btn-secondary btn-sm">Insert into Prompt</button>
+              </div>
+            </div>
+            <div id="civ-detail-triggers" class="civ-trigger-strip"></div>
+          </div>
+          <div class="civ-files-box">
+            <div class="field-label">Files &amp; Download</div>
+            <div id="civ-detail-files" class="civ-files-list"></div>
+          </div>
+          <details id="civ-detail-desc-wrap" class="mini-details">
+            <summary>Creator Notes &amp; Description</summary>
+            <p id="civ-detail-desc" class="civ-desc-box"></p>
+          </details>
+        </div>
       </div>
     </div>
   </div>

@@ -18,7 +18,6 @@ ignore = [
 extend-immutable-calls = ["fastapi.Depends", "fastapi.security.HTTPBasic"]
 
 [tool.pytest.ini_options]
-base_url = "http://127.0.0.1:7860"
 markers = [
     "e2e: marks end-to-end tests requiring real Arc GPU / model files",
 ]

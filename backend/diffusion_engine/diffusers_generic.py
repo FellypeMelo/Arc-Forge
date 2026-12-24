@@ -8,12 +8,45 @@ device placement, sequential offload/block offload, VAE tiling, and LoRA
 loading.
 """
 
+import base64
+import inspect
+from io import BytesIO
 from typing import Any, Callable, Dict, List, Optional
+from PIL import Image, ImageFilter
 import torch
 
 from backend import memory_management
 from backend.xpu.block_manager import patch_model_for_block_offload
 from backend.xpu.vram_planner import GenerationPlan, StageIsolator
+
+
+def _decode_b64_pil(b64_str: str) -> Image.Image:
+    raw = b64_str.split(",", 1)[-1]
+    return Image.open(BytesIO(base64.b64decode(raw))).convert("RGB")
+
+
+def _resolve_variant_pipe(pipe: Any, mode: str) -> Any:
+    """Resolve an Img2Img or Inpaint pipeline sharing weights with `pipe` via `from_pipe`."""
+    try:
+        import diffusers
+
+        cls_name = type(pipe).__name__
+        suffix = "InpaintPipeline" if mode == "inpaint" else "Img2ImgPipeline"
+        if cls_name.endswith("Pipeline") and not cls_name.endswith(suffix):
+            stem = cls_name[: -len("Pipeline")]
+            for trim in ("TextToImage", "Txt2Img", ""):
+                base = stem[: -len(trim)] if (trim and stem.endswith(trim)) else stem
+                candidate_cls = getattr(diffusers, f"{base}{suffix}", None)
+                if candidate_cls is not None and hasattr(candidate_cls, "from_pipe"):
+                    return candidate_cls.from_pipe(pipe)
+
+        auto_name = "AutoPipelineForInpainting" if mode == "inpaint" else "AutoPipelineForImage2Image"
+        auto_cls = getattr(diffusers, auto_name, None)
+        if auto_cls is not None and hasattr(auto_cls, "from_pipe"):
+            return auto_cls.from_pipe(pipe)
+    except Exception:
+        pass
+    return pipe
 
 
 class GenericDiffusersEngine:
@@ -99,30 +132,64 @@ class GenericDiffusersEngine:
         steps: int = 25,
         cfg_scale: float = 5.0,
         seed: int = -1,
+        init_image_b64: Optional[str] = None,
+        mask_image_b64: Optional[str] = None,
+        denoising_strength: float = 0.75,
         callback_on_step_end: Optional[Callable] = None,
     ):
         if self.pipe is None:
             self.load()
 
+        if max(width, height) > 1024 and hasattr(self.pipe, "enable_vae_tiling"):
+            self.pipe.enable_vae_tiling()
+
         generator = None
         if seed is not None and seed >= 0:
             generator = torch.Generator(device="cpu").manual_seed(int(seed))
 
-        kwargs: Dict[str, Any] = {
+        init_pil: Optional[Image.Image] = None
+        mask_pil: Optional[Image.Image] = None
+        run_pipe = self.pipe
+
+        if init_image_b64:
+            init_pil = _decode_b64_pil(init_image_b64).resize((int(width), int(height)), Image.Resampling.LANCZOS)
+            if mask_image_b64:
+                mask_pil = _decode_b64_pil(mask_image_b64).convert("L").resize((int(width), int(height)), Image.Resampling.BILINEAR)
+                run_pipe = _resolve_variant_pipe(self.pipe, "inpaint")
+            else:
+                run_pipe = _resolve_variant_pipe(self.pipe, "img2img")
+
+        candidates: Dict[str, Any] = {
             "prompt": prompt,
-            "width": width,
-            "height": height,
-            "num_inference_steps": steps,
-            "guidance_scale": cfg_scale,
+            "width": int(width),
+            "height": int(height),
+            "num_inference_steps": int(steps),
+            "guidance_scale": float(cfg_scale),
             "generator": generator,
         }
         if negative_prompt:
-            kwargs["negative_prompt"] = negative_prompt
+            candidates["negative_prompt"] = negative_prompt
+        if init_pil is not None:
+            candidates["image"] = init_pil
+            candidates["strength"] = max(0.05, min(1.0, float(denoising_strength)))
+        if mask_pil is not None:
+            candidates["mask_image"] = mask_pil
         if callback_on_step_end is not None:
-            kwargs["callback_on_step_end"] = callback_on_step_end
+            candidates["callback_on_step_end"] = callback_on_step_end
 
-        result = self.pipe(**kwargs)
-        return result.images
+        try:
+            call_params = inspect.signature(run_pipe.__call__).parameters
+            accepts_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in call_params.values())
+            kwargs = candidates if accepts_varkw else {k: v for k, v in candidates.items() if k in call_params}
+        except Exception:
+            kwargs = candidates
+
+        result = run_pipe(**kwargs)
+        images = list(result.images if hasattr(result, "images") else result)
+        if init_pil is not None and mask_pil is not None and images:
+            feathered = mask_pil.filter(ImageFilter.GaussianBlur(radius=4))
+            images = [Image.composite(img.convert("RGB").resize((int(width), int(height)), Image.Resampling.LANCZOS), init_pil, feathered) for img in images]
+        return images
 
     def unload(self):
         if self.pipe is not None:

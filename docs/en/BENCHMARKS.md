@@ -24,6 +24,13 @@ Performance log. Update on every relevant change to `backend/xpu/`, attention, m
 | Arc B580 | perfectdeliberate (SDXL) | OV INT8 | 1024x1024 | 20 | 3.15 | 3721 | 11461 | 415 | 12GB ceiling |
 | Arc B580 | perfectdeliberate (SDXL) | OV FP16 hybrid | 512x512 | 20 | — | — | — | — | `UR_RESULT_ERROR_DEVICE_LOST` (VRAM overcommit) |
 
+## Kernel Smoke Check (Arc B580, 2026-12-16 — PyTorch 2.17 Nightly XPU)
+
+- Hardware & stack: `Intel(R) Arc(TM) B580 Graphics` (`0xE20B`, 11.60 GiB / 11875 MiB), Level-Zero V2 `1.18.40674+3`, Python 3.11.16, `torch 2.17.0.dev20261215+xpu`.
+- FP16 Matmul `1024x1024` (3 warm-ups + 10 runs, `torch.xpu.synchronize()`): median **0.094 ms** (peak allocated 6.00 MiB, reserved 20.00 MiB).
+- FP16 SDPA `1x8x2048x64` (3 warm-ups + 10 runs, `torch.xpu.synchronize()`): median **0.280 ms** (peak allocated 8.06 MiB, reserved 22.00 MiB).
+- End-to-end v2.2.0 generation with a checkpoint: pending checkpoint download into `models/Stable-diffusion/`.
+
 ## Known Informal Baseline
 
 - Arc B580, SD1.5 512x512/20 steps: warm generation 6.84s -> 3.95s with `channels_last` (1.73x), measured on real hardware.

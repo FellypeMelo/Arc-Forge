@@ -698,6 +698,7 @@ impl McpState {
                     tag: optional_str(args, "tag"),
                     sort: optional_str(args, "sort"),
                     page: args.get("page").and_then(|v| v.as_u64()).map(|n| n as u32),
+                    cursor: optional_str(args, "cursor"),
                     limit: args.get("limit").and_then(|v| v.as_u64()).map(|n| n as u32),
                     nsfw: optional_str(args, "nsfw"),
                 };
@@ -742,6 +743,7 @@ impl McpState {
                     version_id,
                     filename,
                     model_type: optional_str(args, "model_type"),
+                    download_url: optional_str(args, "download_url"),
                     api_key: optional_str(args, "api_key"),
                     overwrite: args.get("overwrite").and_then(|v| v.as_bool()),
                 };
@@ -941,7 +943,16 @@ impl McpState {
         };
 
         let mut gen_args = serde_json::Map::new();
-        gen_args.insert("prompt".to_string(), Value::String(prompt.to_string()));
+        let final_prompt = [
+            preset.prompt_prefix.trim(),
+            prompt.trim(),
+            preset.prompt_suffix.trim(),
+        ]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(", ");
+        gen_args.insert("prompt".to_string(), Value::String(final_prompt));
         if let Some(m) = preset.model {
             gen_args.insert("model".to_string(), Value::String(m));
         }
@@ -954,7 +965,27 @@ impl McpState {
         gen_args.insert("cfg_scale".to_string(), json!(preset.cfg_scale));
         gen_args.insert("sampler".to_string(), json!(preset.sampler));
         gen_args.insert("vram_profile".to_string(), json!(preset.vram_profile));
-        gen_args.insert("negative_prompt".to_string(), json!(preset.negative_prompt));
+
+        let replace_neg = args
+            .get("replace_negative")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let extra_neg = args
+            .get("negative_prompt")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim())
+            .unwrap_or("");
+        let final_neg = if replace_neg {
+            extra_neg.to_string()
+        } else {
+            [preset.negative_prompt.trim(), extra_neg]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        gen_args.insert("negative_prompt".to_string(), json!(final_neg));
+
         if preset.upscale_factor > 1.01 {
             gen_args.insert("upscale_factor".to_string(), json!(preset.upscale_factor));
             if let Some(up) = preset.hires_upscaler {
@@ -969,7 +1000,6 @@ impl McpState {
             args,
             &mut gen_args,
             &[
-                "negative_prompt",
                 "model",
                 "loras",
                 "width",
@@ -1985,6 +2015,7 @@ fn tool_definitions() -> Vec<Value> {
                     "tag": { "type": "string" },
                     "sort": { "type": "string", "default": "Most Downloaded" },
                     "page": { "type": "integer", "minimum": 1, "default": 1 },
+                    "cursor": { "type": "string", "description": "Cursor from previous response metadata.nextCursor / next_cursor for pagination (required when using query)." },
                     "limit": { "type": "integer", "minimum": 1, "maximum": 50, "default": 20 },
                     "nsfw": { "type": "string" },
                     "compact": { "type": "boolean", "default": true },
@@ -2018,6 +2049,7 @@ fn tool_definitions() -> Vec<Value> {
                     "version_id": { "type": "integer", "minimum": 1 },
                     "filename": { "type": "string" },
                     "model_type": { "type": "string", "default": "Checkpoint", "description": "Checkpoint | LORA | LoCon | DoRA | Upscaler | VAE" },
+                    "download_url": { "type": "string", "description": "Optional exact Civitai file downloadUrl (https://civitai.com|red/api/download/models/...)." },
                     "api_key": { "type": "string" },
                     "overwrite": { "type": "boolean", "default": false }
                 },
@@ -2126,6 +2158,8 @@ fn tool_definitions() -> Vec<Value> {
                     "sampler": { "type": "string", "default": "auto" },
                     "vram_profile": { "type": "string", "default": "auto" },
                     "negative_prompt": { "type": "string", "default": "" },
+                    "prompt_prefix": { "type": "string", "default": "" },
+                    "prompt_suffix": { "type": "string", "default": "" },
                     "upscale_factor": { "type": "number", "default": 1.0 },
                     "hires_upscaler": { "type": "string" },
                     "hires_steps": { "type": "integer", "default": 0 },
@@ -2161,6 +2195,10 @@ fn tool_definitions() -> Vec<Value> {
                     "height": { "type": "integer" },
                     "model": { "type": "string" },
                     "negative_prompt": { "type": "string" },
+                    "replace_negative": { "type": "boolean", "default": false },
+                    "init_image_path": { "type": "string" },
+                    "mask_image_path": { "type": "string" },
+                    "denoising_strength": { "type": "number" },
                     "vram_profile": { "type": "string" },
                     "upscale_factor": { "type": "number" },
                     "include_preview": { "type": "boolean", "default": true },

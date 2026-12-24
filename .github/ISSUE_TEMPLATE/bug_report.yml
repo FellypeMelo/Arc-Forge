@@ -94,7 +94,6 @@ body:
       label: Inference path
       options:
         - PyTorch XPU (default)
-        - OpenVINO UNet (opt-in)
         - MCP Engine (/mcp or --mcp-stdio)
         - Not sure
 

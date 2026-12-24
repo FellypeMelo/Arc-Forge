@@ -84,7 +84,10 @@ def upscale_image_tiled(
     device = memory_management.get_torch_device()
     dtype = torch.float16 if device.type == "xpu" else torch.float32
 
-    sd = load_torch_file(model_path, safe_load=True)
+    try:
+        sd = load_torch_file(model_path, safe_load=True)
+    except Exception:
+        sd = load_torch_file(model_path, safe_load=False)
     descriptor = spandrel.ModelLoader().load_from_state_dict(sd)
     model = descriptor.model.eval().to(device=device, dtype=dtype)
     if device.type == "xpu":
